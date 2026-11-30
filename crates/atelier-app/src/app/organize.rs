@@ -127,24 +127,180 @@ struct BlankReview {
     count: usize,
     checked: usize,
     unchecked: usize,
-    candidates: Vec<(usize, PageContent)>,
+    candidates: Vec<(usize, BlankAssessment)>,
     selected: BTreeSet<usize>,
-    updates: mpsc::Receiver<Option<PageContent>>,
+    updates: mpsc::Receiver<Option<BlankAssessment>>,
     cancelled: Arc<AtomicBool>,
     done: bool,
     visible: bool,
+    preview: usize,
+    show_evidence: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageContent {
     Blank,
     Streaks,
+    ScanEdges,
     Content,
+}
+
+struct BlankAssessment {
+    content: PageContent,
+    rotation: u16,
+    regions: Vec<Rect>,
+}
+
+fn evidence_rect(rect: Rect, source_rotation: u16, current_rotation: u16, preview: Rect) -> Rect {
+    let turns = (current_rotation + 360 - source_rotation) / 90 % 4;
+    let point = |p: Pos2| {
+        let (x, y) = match turns {
+            1 => (1.0 - p.y, p.x),
+            2 => (1.0 - p.x, 1.0 - p.y),
+            3 => (p.y, 1.0 - p.x),
+            _ => (p.x, p.y),
+        };
+        preview.min + Vec2::new(x, y) * preview.size()
+    };
+    Rect::from_two_pos(point(rect.min), point(rect.max))
 }
 
 impl Drop for BlankReview {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl BlankReview {
+    fn preview_ui(&mut self, ui: &mut egui::Ui, open: &super::Open) {
+        let last = self.candidates.len() - 1;
+        let viewport = ui.ctx().content_rect().size();
+        let list_height = (viewport.y * 0.54).clamp(150.0, 465.0);
+        let preview_width = (viewport.x - 242.0).clamp(125.0, 420.0);
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+            self.preview = self.preview.saturating_sub(1);
+        }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+            self.preview = (self.preview + 1).min(last);
+        }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+            let page = self.candidates[self.preview].0;
+            if !self.selected.remove(&page) {
+                self.selected.insert(page);
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_min_width(143.0);
+                let row_height = ui.spacing().interact_size.y;
+                egui::ScrollArea::vertical()
+                    .max_height(list_height)
+                    .show_rows(ui, row_height, self.candidates.len(), |ui, visible| {
+                        for index in visible {
+                            let (page, assessment) = &self.candidates[index];
+                            let page = *page;
+                            ui.horizontal(|ui| {
+                                let mut remove = self.selected.contains(&page);
+                                if ui
+                                    .checkbox(&mut remove, "")
+                                    .on_hover_text("Mark for removal")
+                                    .changed()
+                                {
+                                    if remove {
+                                        self.selected.insert(page);
+                                    } else {
+                                        self.selected.remove(&page);
+                                    }
+                                }
+                                if ui
+                                    .selectable_label(
+                                        self.preview == index,
+                                        format!("Page {}", page + 1),
+                                    )
+                                    .on_hover_text(assessment.content.label())
+                                    .clicked()
+                                {
+                                    self.preview = index;
+                                }
+                            });
+                        }
+                    });
+            });
+            ui.vertical(|ui| {
+                let (page, assessment) = &self.candidates[self.preview];
+                let page = *page;
+                ui.label(format!(
+                    "Page {} · {}",
+                    page + 1,
+                    assessment.content.label()
+                ));
+                let (area, _) = ui.allocate_exact_size(
+                    Vec2::new(preview_width, list_height - 58.0),
+                    Sense::hover(),
+                );
+                if let Some(geom) = open.layout.geom(page) {
+                    let (w, h) = geom.size();
+                    let size = Vec2::new(w.max(1.0) as f32, h.max(1.0) as f32);
+                    let scale = (area.width() / size.x).min(area.height() / size.y);
+                    let preview = Rect::from_center_size(area.center(), size * scale);
+                    paint_preview(ui.painter(), preview, open.thumbs.get(&page));
+                    if self.show_evidence
+                        && let Ok(pages) = open.doc.pages()
+                    {
+                        for &region in &assessment.regions {
+                            let region = evidence_rect(
+                                region,
+                                assessment.rotation,
+                                pages[page].rotate,
+                                preview,
+                            );
+                            ui.painter().rect_stroke(
+                                region.expand(1.0),
+                                0.0,
+                                Stroke::new(1.0, Color32::from_rgb(222, 103, 32)),
+                                StrokeKind::Outside,
+                            );
+                        }
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(self.preview > 0, egui::Button::new("Previous"))
+                        .clicked()
+                    {
+                        self.preview -= 1;
+                    }
+                    if ui
+                        .add_enabled(self.preview < last, egui::Button::new("Next"))
+                        .clicked()
+                    {
+                        self.preview += 1;
+                    }
+                    let mut remove = self.selected.contains(&page);
+                    if !assessment.regions.is_empty() {
+                        ui.checkbox(&mut self.show_evidence, "Highlight detected marks");
+                    }
+                    if ui.checkbox(&mut remove, "Mark for removal").changed() {
+                        if remove {
+                            self.selected.insert(page);
+                        } else {
+                            self.selected.remove(&page);
+                        }
+                    }
+                });
+            });
+        });
+    }
+}
+
+impl PageContent {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Blank => "Likely blank",
+            Self::Streaks => "Likely scanner streaks",
+            Self::ScanEdges => "Likely exposed scan edges",
+            Self::Content => "Page content",
+        }
     }
 }
 
@@ -387,6 +543,9 @@ impl Viewer {
         let mut split = false;
         let mut find_blanks = false;
         let mut show_blanks = false;
+        let mut undo_remove = false;
+        let mut cleanup = false;
+        let can_undo_remove = self.can_undo_page_removal();
         let mut zoom = self.organize.zoom.unwrap_or(DEFAULT_ZOOM);
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
@@ -410,20 +569,33 @@ impl Viewer {
             if ui.button("Clear").clicked() {
                 self.organize.selected.clear();
             }
-            ui.add_enabled_ui(!self.organize.selected.is_empty(), |ui| {
-                if ui.button("Move to start").clicked() {
-                    move_to = Some(0);
-                }
-                if ui.button("Move to end").clicked() {
-                    move_to = Some(count);
-                }
-                rotate = ui.button("Rotate").clicked();
-                export = ui.button("Export…").clicked();
-                print = ui
-                    .button("Print selected…")
-                    .on_hover_text("Print only the selected pages")
-                    .clicked();
-            });
+            undo_remove = ui
+                .add_enabled(can_undo_remove, egui::Button::new("Undo removal"))
+                .clicked();
+            cleanup = ui.button("Scan cleanup…").clicked();
+            let selected = !self.organize.selected.is_empty();
+            if ui
+                .add_enabled(selected, egui::Button::new("Move to start"))
+                .clicked()
+            {
+                move_to = Some(0);
+            }
+            if ui
+                .add_enabled(selected, egui::Button::new("Move to end"))
+                .clicked()
+            {
+                move_to = Some(count);
+            }
+            rotate = ui
+                .add_enabled(selected, egui::Button::new("Rotate"))
+                .clicked();
+            export = ui
+                .add_enabled(selected, egui::Button::new("Export…"))
+                .clicked();
+            print = ui
+                .add_enabled(selected, egui::Button::new("Print selected…"))
+                .on_hover_text("Print only the selected pages")
+                .clicked();
             if ui.button("Done").clicked() {
                 self.organize.grid = false;
             }
@@ -578,7 +750,16 @@ impl Viewer {
                                 ))
                                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         );
-                        let check = header.checkbox(&mut checked, format!("Page {}", page + 1));
+                        let label = o.page_labels.as_ref().and_then(|labels| labels.get(page));
+                        let check = header
+                            .checkbox(
+                                &mut checked,
+                                label.map_or_else(
+                                    || format!("Page {}", page + 1),
+                                    |label| format!("Page {label}"),
+                                ),
+                            )
+                            .on_hover_text(format!("Page {} of {count}", page + 1));
                         if check.changed() {
                             if ui.input(|i| i.modifiers.shift) {
                                 let from = anchor.unwrap_or(page);
@@ -688,6 +869,30 @@ impl Viewer {
                     drag.paint(ui, pointer);
                 }
             });
+        let review_page = self
+            .organize
+            .blanks
+            .as_ref()
+            .filter(|review| review.visible)
+            .and_then(|review| review.candidates.get(review.preview))
+            .map(|&(page, _)| page);
+        if let Some(page) = self
+            .scan_cleanup
+            .as_ref()
+            .and_then(|cleanup| cleanup.preview_page())
+            .or(review_page)
+            && let Some(geom) = o.layout.geom(page)
+        {
+            let (w, h) = geom.size();
+            if o.thumbs.get(&page).is_none_or(|t| {
+                let edge = t.size_vec2().max_elem();
+                edge > 1.0 && edge < MAX_PREVIEW_EDGE * 0.9
+            }) || o.thumb_stale.contains(&page)
+            {
+                wanted.retain(|&(p, _)| p != page);
+                wanted.insert(0, (page, f64::from(MAX_PREVIEW_EDGE) / w.max(h).max(1.0)));
+            }
+        }
         let jobs = wanted
             .into_iter()
             .map(|(page, scale)| Job::Thumb {
@@ -698,7 +903,14 @@ impl Viewer {
             })
             .collect();
         self.pool.set_jobs(jobs);
+        if undo_remove {
+            self.undo_page_removal();
+            return;
+        }
         let selected: Vec<_> = self.organize.selected.iter().copied().collect();
+        if cleanup {
+            self.start_scan_cleanup(&selected);
+        }
         if ui.input(|i| i.pointer.primary_released())
             && let Some(drag) = self.organize.dragging.take()
         {
@@ -809,6 +1021,8 @@ impl Viewer {
             cancelled,
             done: false,
             visible: true,
+            preview: 0,
+            show_evidence: true,
         });
     }
 
@@ -831,12 +1045,12 @@ impl Viewer {
         }
         while !review.done {
             match review.updates.try_recv() {
-                Ok(Some(content)) => {
-                    if content != PageContent::Content {
-                        review.candidates.push((review.checked, content));
-                    }
-                    if content == PageContent::Blank {
+                Ok(Some(assessment)) => {
+                    if assessment.content == PageContent::Blank {
                         review.selected.insert(review.checked);
+                    }
+                    if assessment.content != PageContent::Content {
+                        review.candidates.push((review.checked, assessment));
                     }
                     review.checked += 1;
                 }
@@ -879,37 +1093,26 @@ impl Viewer {
                 ui.spinner();
             }
             if review.done && !review.candidates.is_empty() {
-                let streaks = review.candidates.iter().filter_map(|&(page, content)| {
-                    (content == PageContent::Streaks).then_some(page)
+                let artifacts = review.candidates.iter().filter_map(|(page, assessment)| {
+                    matches!(
+                        assessment.content,
+                        PageContent::Streaks | PageContent::ScanEdges
+                    )
+                    .then_some(*page)
                 });
-                if streaks.clone().next().is_some()
-                    && ui.button("Select all streak candidates").clicked()
+                if artifacts.clone().next().is_some()
+                    && ui.button("Select all scan-artifact candidates").clicked()
                 {
-                    review.selected.extend(streaks);
+                    review.selected.extend(artifacts);
                 }
-                let row_height = ui.spacing().interact_size.y;
-                egui::ScrollArea::vertical().max_height(280.0).show_rows(
-                    ui,
-                    row_height,
-                    review.candidates.len(),
-                    |ui, visible| {
-                        for &(page, content) in &review.candidates[visible] {
-                            let mut selected = review.selected.contains(&page);
-                            let label = if content == PageContent::Streaks {
-                                format!("Page {} · likely scanner streaks", page + 1)
-                            } else {
-                                format!("Page {}", page + 1)
-                            };
-                            if ui.checkbox(&mut selected, label).changed() {
-                                if selected {
-                                    review.selected.insert(page);
-                                } else {
-                                    review.selected.remove(&page);
-                                }
-                            }
-                        }
-                    },
-                );
+                if let Some(open) = &self.open {
+                    review.preview_ui(ui, open);
+                }
+                ui.label(format!(
+                    "{} of {} pages will remain",
+                    review.count - review.selected.len(),
+                    review.count
+                ));
                 if review.selected.len() == review.count {
                     ui.weak("Keep at least one page.");
                 }
@@ -999,15 +1202,23 @@ impl Viewer {
     }
 }
 
-fn blank_page(doc: &atelier_syntax::Document, page: &atelier_syntax::Page) -> Option<PageContent> {
+fn blank_page(
+    doc: &atelier_syntax::Document,
+    page: &atelier_syntax::Page,
+) -> Option<BlankAssessment> {
+    let content = || BlankAssessment {
+        content: PageContent::Content,
+        rotation: page.rotate,
+        regions: Vec::new(),
+    };
     if page.dict.contains_key(b"AA") {
-        return Some(PageContent::Content);
+        return Some(content());
     }
     if page.dict.contains_key(b"Annots") {
         match doc.get_key(&page.dict, b"Annots").ok()? {
             atelier_syntax::Object::Array(items) if items.is_empty() => {}
             atelier_syntax::Object::Null => {}
-            _ => return Some(PageContent::Content),
+            _ => return Some(content()),
         }
     }
     if !atelier_render::extract_text(doc, page)
@@ -1015,7 +1226,7 @@ fn blank_page(doc: &atelier_syntax::Document, page: &atelier_syntax::Page) -> Op
         .glyphs
         .is_empty()
     {
-        return Some(PageContent::Content);
+        return Some(content());
     }
     let long_side = page.crop_box.width().max(page.crop_box.height()).max(1.0);
     let options = atelier_render::RenderOptions {
@@ -1027,11 +1238,12 @@ fn blank_page(doc: &atelier_syntax::Document, page: &atelier_syntax::Page) -> Op
         return None;
     }
     let gray = atelier_view::gray_of_rgba(rendered.pixmap.data());
-    Some(scan_marks(
-        &gray,
-        rendered.pixmap.width(),
-        rendered.pixmap.height(),
-    ))
+    let (content, regions) = scan_marks(&gray, rendered.pixmap.width(), rendered.pixmap.height());
+    Some(BlankAssessment {
+        content,
+        rotation: page.rotate,
+        regions,
+    })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1082,51 +1294,194 @@ fn streak_bands(traces: &[InkTrace], length: usize) -> Vec<bool> {
     mask
 }
 
-fn scan_marks(gray: &[u8], width: usize, height: usize) -> PageContent {
-    const MARK: u8 = 246;
-    const MIN_INK: usize = 5;
-    if gray
-        .iter()
-        .filter(|&&pixel| pixel < MARK)
-        .take(MIN_INK)
-        .count()
-        < MIN_INK
-    {
-        return PageContent::Blank;
+const SCAN_MARK: u8 = 246;
+
+/// A tilted paper edge makes a solid strip or wedge touching the scan boundary.
+/// Record its depth per line so nearby content survives even within the margin.
+pub(super) fn exposed_edge(
+    depth: usize,
+    length: usize,
+    pixel: impl Fn(usize, usize) -> u8,
+) -> Vec<usize> {
+    let limit = (depth * 8 / 100).max(1);
+    let mut runs: Vec<_> = (0..length)
+        .map(|line| {
+            let Some(start) = (0..limit.min(2)).find(|&i| pixel(i, line) < SCAN_MARK) else {
+                return 0;
+            };
+            (start..limit)
+                .find(|&i| pixel(i, line) >= SCAN_MARK)
+                .unwrap_or(limit)
+        })
+        .collect();
+    // Require a substantial, mostly solid edge. A few disconnected marks
+    // near a margin should not make it a removal candidate.
+    if runs.iter().filter(|&&run| run > 0).count() * 5 < length * 3 {
+        runs.fill(0);
     }
+    runs
+}
+
+fn ink_traces(gray: &[u8], width: usize, height: usize) -> [Vec<InkTrace>; 2] {
     let mut columns = vec![InkTrace::default(); width];
     let mut rows = vec![InkTrace::default(); height];
     for (y, pixels) in gray.chunks_exact(width).enumerate() {
         for (x, &pixel) in pixels.iter().enumerate() {
-            if pixel < MARK {
+            if pixel < SCAN_MARK {
                 columns[x].mark(y);
                 rows[y].mark(x);
             }
         }
     }
-    let columns = streak_bands(&columns, height);
-    let rows = streak_bands(&rows, width);
-    if !columns.iter().chain(&rows).any(|&band| band) {
-        return PageContent::Content;
+    [columns, rows]
+}
+
+/// A scan image can have a white frame around the exposed edge. Require a
+/// broad strip close to that frame, with several nearly full-width lines.
+fn add_inset_scan_bands(traces: &[InkTrace], length: usize, mask: &mut [bool]) -> bool {
+    let inset = (traces.len() / 40).max(1);
+    let depth = (traces.len() / 20).max(1);
+    let mut found = false;
+    for reversed in [false, true] {
+        let index = |i: usize| if reversed { traces.len() - 1 - i } else { i };
+        let fringe = |i: usize| traces[index(i)].count * 10 >= length;
+        let Some(start) = (0..inset).find(|&i| fringe(i)) else {
+            continue;
+        };
+        let Some(end) = (start..=depth.min(traces.len() - 1)).find(|&i| !fringe(i)) else {
+            continue;
+        };
+        let dense = (start..end)
+            .filter(|&i| traces[index(i)].count * 100 >= length * 85)
+            .take(3)
+            .count();
+        if dense == 3 {
+            for i in start..end {
+                mask[index(i)] = true;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
+fn bands_as_regions(columns: &[bool], rows: &[bool]) -> Vec<Rect> {
+    let mut regions = Vec::new();
+    for (vertical, mask) in [(true, columns), (false, rows)] {
+        let mut start = 0;
+        for band in mask.chunk_by(|a, b| a == b) {
+            let end = start + band.len();
+            if band[0] {
+                let a = start as f32 / mask.len() as f32;
+                let b = end as f32 / mask.len() as f32;
+                regions.push(if vertical {
+                    Rect::from_min_max(egui::pos2(a, 0.0), egui::pos2(b, 1.0))
+                } else {
+                    Rect::from_min_max(egui::pos2(0.0, a), egui::pos2(1.0, b))
+                });
+            }
+            start = end;
+        }
+    }
+    regions
+}
+
+pub(super) fn scanner_streak_regions(gray: &[u8], width: usize, height: usize) -> Vec<Rect> {
+    let [columns, rows] = ink_traces(gray, width, height);
+    bands_as_regions(&streak_bands(&columns, height), &streak_bands(&rows, width))
+}
+
+fn scan_marks(gray: &[u8], width: usize, height: usize) -> (PageContent, Vec<Rect>) {
+    const MIN_INK: usize = 5;
+    if gray
+        .iter()
+        .filter(|&&pixel| pixel < SCAN_MARK)
+        .take(MIN_INK)
+        .count()
+        < MIN_INK
+    {
+        return (PageContent::Blank, Vec::new());
+    }
+    let [column_traces, row_traces] = ink_traces(gray, width, height);
+    let mut columns = streak_bands(&column_traces, height);
+    let mut rows = streak_bands(&row_traces, width);
+    let has_inset_columns = add_inset_scan_bands(&column_traces, height, &mut columns);
+    let has_inset_rows = add_inset_scan_bands(&row_traces, width, &mut rows);
+    let left = exposed_edge(width, height, |x, y| gray[y * width + x]);
+    let right = exposed_edge(width, height, |x, y| gray[y * width + width - 1 - x]);
+    let top = exposed_edge(height, width, |y, x| gray[y * width + x]);
+    let bottom = exposed_edge(height, width, |y, x| gray[(height - 1 - y) * width + x]);
+    let has_edges = has_inset_columns
+        || has_inset_rows
+        || left
+            .iter()
+            .chain(&right)
+            .chain(&top)
+            .chain(&bottom)
+            .any(|&depth| depth > 0);
+    if !has_edges && !columns.iter().chain(&rows).any(|&band| band) {
+        return (PageContent::Content, Vec::new());
     }
     let remaining = gray
         .chunks_exact(width)
-        .zip(rows)
-        .filter(|(_, band)| !band)
-        .flat_map(|(pixels, _)| pixels.iter().zip(&columns))
-        .filter(|&(&pixel, &band)| !band && pixel < MARK)
+        .enumerate()
+        .filter(|&(y, _)| !rows[y])
+        .flat_map(|(y, pixels)| {
+            pixels
+                .iter()
+                .enumerate()
+                .map(move |(x, &pixel)| (x, y, pixel))
+        })
+        .filter(|&(x, y, pixel)| {
+            pixel < SCAN_MARK
+                && !columns[x]
+                && x >= left[y]
+                && width - 1 - x >= right[y]
+                && y >= top[x]
+                && height - 1 - y >= bottom[x]
+        })
         .take(MIN_INK)
         .count();
-    if remaining < MIN_INK {
-        PageContent::Streaks
-    } else {
-        PageContent::Content
+    if remaining >= MIN_INK {
+        return (PageContent::Content, Vec::new());
     }
+    let mut regions = bands_as_regions(&columns, &rows);
+    for (edge, runs) in [left, top, right, bottom].iter().enumerate() {
+        let dimension = if edge % 2 == 0 { width } else { height };
+        let depth = runs.iter().copied().max().unwrap_or(0) as f32 / dimension as f32;
+        if depth > 0.0 {
+            regions.push(match edge {
+                0 => Rect::from_min_max(Pos2::ZERO, egui::pos2(depth, 1.0)),
+                1 => Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, depth)),
+                2 => Rect::from_min_max(egui::pos2(1.0 - depth, 0.0), egui::pos2(1.0, 1.0)),
+                _ => Rect::from_min_max(egui::pos2(0.0, 1.0 - depth), egui::pos2(1.0, 1.0)),
+            });
+        }
+    }
+    (
+        if has_edges {
+            PageContent::ScanEdges
+        } else {
+            PageContent::Streaks
+        },
+        regions,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "set ATELIER_QA_BLANK_PDF to a one-page scan with exposed edges"]
+    fn local_scan_with_exposed_edges_is_a_blank_candidate() {
+        let bytes = std::fs::read(std::env::var_os("ATELIER_QA_BLANK_PDF").unwrap()).unwrap();
+        let doc = atelier_syntax::Document::open(bytes).unwrap();
+        let assessment = blank_page(&doc, &doc.pages().unwrap()[0]).unwrap();
+        assert_eq!(assessment.content, PageContent::ScanEdges);
+        assert_eq!(assessment.regions.len(), 2);
+    }
+
     use crate::settings::Settings;
     use eframe::egui::{Event, Modifiers, PointerButton, RawInput};
 
@@ -1166,6 +1521,73 @@ mod tests {
             frame(viewer, &ctx, vec![]);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn exposed_edge_wedges_are_reviewable_and_preserve_content_near_the_margin() {
+        let mut raster = vec![255; 200 * 300];
+        for (y, row) in raster.as_chunks_mut::<200>().0.iter_mut().enumerate() {
+            row[..1 + y / 28].fill(35);
+            row[198..].fill(90);
+        }
+        let (content, regions) = scan_marks(&raster, 200, 300);
+        assert_eq!(content, PageContent::ScanEdges);
+        assert!(!regions.is_empty());
+        for row in &mut raster.as_chunks_mut::<200>().0[30..37] {
+            row[13..16].fill(150);
+        }
+        assert_eq!(scan_marks(&raster, 200, 300).0, PageContent::Content);
+    }
+
+    #[test]
+    fn broad_scan_edges_inside_a_white_frame_are_reviewable() {
+        const WIDTH: usize = 537;
+        const HEIGHT: usize = 758;
+        let mut raster = vec![253; WIDTH * HEIGHT];
+        let rows = raster.as_chunks_mut::<WIDTH>().0;
+        for row in &mut rows[8..19] {
+            row[8..529].fill(231);
+        }
+        rows[19][11..89].fill(240);
+        for row in &mut rows[728..749] {
+            row[8..529].fill(242);
+        }
+        for row in &mut rows[741..743] {
+            row[113..529].fill(253);
+        }
+        rows[440][259..261].fill(233);
+
+        let (content, regions) = scan_marks(&raster, WIDTH, HEIGHT);
+        assert_eq!(content, PageContent::ScanEdges);
+        assert_eq!(regions.len(), 2);
+        assert!(regions[0].min.y > 0.0 && regions[1].max.y < 1.0);
+
+        // Ink next to a band is still checked, even inside the scan margin.
+        raster.as_chunks_mut::<WIDTH>().0[22][30..38].fill(130);
+        assert_eq!(scan_marks(&raster, WIDTH, HEIGHT).0, PageContent::Content);
+    }
+
+    #[test]
+    fn undo_page_removal_restores_the_existing_field_edits() {
+        let mut viewer = merged_viewer(super::super::quality_tests::fixture(3));
+        viewer
+            .open
+            .as_mut()
+            .unwrap()
+            .session
+            .set(0, atelier_form::Value::Text("Before removal".into()));
+        viewer.rebuild(&std::collections::HashSet::from([0]), false);
+        viewer.delete_pages(&[0, 2]);
+        assert_eq!(viewer.open.as_ref().unwrap().layout.page_count(), 1);
+        assert!(viewer.can_undo_page_removal());
+        viewer.undo_mark();
+        let open = viewer.open.as_ref().unwrap();
+        assert_eq!(open.layout.page_count(), 3);
+        assert_eq!(
+            open.form.as_ref().unwrap().form.fields[0].value.display(),
+            "Before removal"
+        );
+        assert!(!viewer.can_undo_page_removal());
     }
 
     #[test]
@@ -1264,7 +1686,11 @@ mod tests {
             let review = viewer.organize.blanks.as_ref().unwrap();
             if review.done {
                 assert_eq!(
-                    review.candidates,
+                    review
+                        .candidates
+                        .iter()
+                        .map(|(page, assessment)| (*page, assessment.content))
+                        .collect::<Vec<_>>(),
                     [
                         (1, PageContent::Blank),
                         (4, PageContent::Streaks),
@@ -1387,6 +1813,7 @@ mod tests {
         frame(&mut viewer, &ctx, vec![]);
         viewer.organize.selected.insert(1);
         for _ in 0..2 {
+            frame(&mut viewer, &ctx, vec![]);
             let card = viewer.organize.cards[0];
             let pos = Pos2::new(card.left() + card.width() / 4.0, card.bottom() - 18.0);
             frame(&mut viewer, &ctx, vec![Event::PointerMoved(pos)]);
@@ -1403,7 +1830,13 @@ mod tests {
                 );
             }
             let open = viewer.open.as_ref().unwrap();
-            assert_eq!(open.layout.page_count(), 1);
+            assert_eq!(
+                open.layout.page_count(),
+                1,
+                "click={pos:?}, card={card:?}, current card={:?}, error={:?}",
+                viewer.organize.cards.first(),
+                viewer.error
+            );
             assert!(!open.doc.pages().unwrap()[0].dict.contains_key(b"Annots"));
             assert_eq!(viewer.organize.selected, BTreeSet::from([0]));
         }

@@ -22,8 +22,10 @@ use eframe::egui::{
 use crate::worker::{Done, Job, Pool};
 
 mod annotate;
+mod annotation_geometry;
 mod colors;
 mod commands;
+mod compare;
 mod controls;
 mod detect;
 mod form;
@@ -32,6 +34,7 @@ mod inspect;
 #[cfg(target_os = "macos")]
 mod mac;
 mod menu;
+mod navigation;
 mod organize;
 mod pages;
 mod print;
@@ -40,8 +43,10 @@ mod protect;
 #[cfg(test)]
 mod quality_tests;
 mod recovery;
+mod redact;
 mod revisions;
 mod safety;
+mod scan_cleanup;
 mod scripts;
 mod security;
 mod security_provider;
@@ -53,6 +58,7 @@ mod updates;
 mod windows;
 #[cfg(windows)]
 mod windows_identity;
+mod workspace;
 
 use form::FormView;
 use inspect::Inspector;
@@ -101,6 +107,7 @@ struct Open {
     generation: u64,
     page_generations: HashMap<usize, u64>,
     layout: Layout,
+    page_labels: Option<Vec<String>>,
     tiles: TileCache<TextureHandle>,
     failed: HashSet<TileKey>,
     text: HashMap<usize, Arc<PageText>>,
@@ -109,12 +116,15 @@ struct Open {
     path: Option<PathBuf>,
     /// Changes made since opening or saving: field values and page turns.
     session: Session,
+    edits: pages::EditJournal,
     /// The generation the file was opened with, which outlives edits.
     opened: u64,
     /// Auto-orient is working out which way up the pages go: pages done
     /// so far, and how many there are.
     orienting: Option<pages::Orienting>,
     automatic_read_at: Option<std::time::Instant>,
+    #[cfg(test)]
+    benchmark_orientation: [Option<std::time::Instant>; 3],
     /// The form, when the document has one.
     form: Option<FormView>,
     /// Small pictures of the pages for the sidebar.
@@ -208,6 +218,12 @@ pub struct Viewer {
     zoom_mode: ZoomMode,
     zoom_input: String,
     organize: organize::Organize,
+    scan_cleanup: Option<scan_cleanup::Cleanup>,
+    compare: Option<compare::Comparison>,
+    redaction: Option<redact::Redaction>,
+    navigation: Option<navigation::Navigation>,
+    #[cfg(test)]
+    benchmark_ocr_models: Option<PathBuf>,
     /// The scroll offset as of the last frame.
     offset: Vec2,
     /// The page view's size as of the last frame.
@@ -268,8 +284,11 @@ pub struct Viewer {
     tabs: Vec<Option<tabs::Parked>>,
     closed_tabs: Vec<tabs::ClosedTab>,
     reopening: HashMap<PathBuf, tabs::ClosedTab>,
+    workspace_restore: workspace::Restore,
+    workspace_last: Vec<u8>,
     recent: crate::recent::Recent,
     annotate: annotate::Annotate,
+    geometry: annotation_geometry::Geometry,
     security: security::SecurityUi,
     /// The memory limits in force.
     budgets: crate::memory::Budgets,
@@ -341,6 +360,9 @@ impl Viewer {
             let (tx, rx) = std::sync::mpsc::channel();
             primary.serve(tx, v.ctx.clone());
             v.incoming = Some(rx);
+        }
+        if paths.is_empty() && v.settings.restore_workspace {
+            v.restore_workspace();
         }
         for p in paths {
             v.open_path(&p);
@@ -423,6 +445,12 @@ impl Viewer {
             zoom_mode: ZoomMode::FitWidth,
             zoom_input: String::new(),
             organize: organize::Organize::default(),
+            scan_cleanup: None,
+            compare: None,
+            redaction: None,
+            navigation: None,
+            #[cfg(test)]
+            benchmark_ocr_models: None,
             offset: Vec2::ZERO,
             view_size: Vec2::new(800.0, 600.0),
             scroll_to: None,
@@ -462,8 +490,11 @@ impl Viewer {
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
             reopening: HashMap::new(),
+            workspace_restore: Default::default(),
+            workspace_last: Vec::new(),
             recent: crate::recent::Recent::load(),
             annotate: annotate::Annotate::default(),
+            geometry: Default::default(),
             security: security::SecurityUi::default(),
             protect: protect::ProtectUi::default(),
             #[cfg(target_os = "macos")]
@@ -673,16 +704,21 @@ impl Viewer {
         self.generation += 1;
         let warnings = doc.warnings().into_iter().collect();
         let doc = Arc::new(doc);
+        let page_labels = atelier_form::page_labels(&doc);
         let restored = recovered.is_some();
+        let session = Session::new(doc.clone());
         let mut open = Open {
             recovery: recovered.unwrap_or_else(|| recovery::Draft::new(path.as_deref(), &doc)),
             signatures: Default::default(),
             safety: safety::Safety::new(doc.clone()),
-            session: Session::new(doc.clone()),
+            edits: pages::EditJournal::new(&session),
+            session,
             opened: self.generation,
             orienting: None,
             automatic_read_at: (!restored && (self.settings.orient_on_open || self.ocr_ready()))
                 .then(|| std::time::Instant::now() + std::time::Duration::from_millis(500)),
+            #[cfg(test)]
+            benchmark_orientation: [None; 3],
             thumbs: HashMap::new(),
             thumb_stale: HashSet::new(),
             outline: None,
@@ -694,6 +730,7 @@ impl Viewer {
             generation: self.generation,
             page_generations: HashMap::new(),
             layout: Layout::new(pages, 1.0),
+            page_labels,
             tiles: TileCache::new(self.budgets.tiles),
             failed: HashSet::new(),
             text: HashMap::new(),
@@ -750,6 +787,11 @@ impl Viewer {
             return;
         }
         open.automatic_read_at = None;
+        #[cfg(test)]
+        if let Some(models) = self.benchmark_ocr_models.clone() {
+            self.start_run_with_models(true, true, Some(models));
+            return;
+        }
         if self.settings.orient_on_open {
             self.start_orient(true);
         } else if self.ocr_ready() {
@@ -893,6 +935,7 @@ impl Viewer {
             }
             // The changes are saved somewhere, so closing need not ask again.
             o.session.saved(o.doc.clone());
+            o.edits = pages::EditJournal::new(&o.session);
             o.recovery
                 .saved(saved.to != SaveTo::Copy, o.path.as_deref(), &o.doc);
             if saved.to == SaveTo::Copy {
@@ -1289,12 +1332,22 @@ impl Viewer {
                     page,
                     rotation,
                 } if generation == o.opened => {
+                    #[cfg(test)]
+                    if let Some(mark) = o.benchmark_orientation.get_mut(page) {
+                        mark.get_or_insert_with(std::time::Instant::now);
+                    }
                     if let Some(run) = &mut o.orienting {
                         run.ocr_pages.remove(&page);
                     }
                     oriented_pages.push((page, rotation));
                 }
                 Done::OrientationPreviews { opened, rotations } if opened == o.opened => {
+                    #[cfg(test)]
+                    for (mark, rotation) in o.benchmark_orientation.iter_mut().zip(rotations) {
+                        if rotation.is_some() {
+                            mark.get_or_insert_with(std::time::Instant::now);
+                        }
+                    }
                     oriented_pages.extend(rotations.into_iter().enumerate().filter_map(
                         |(page, rotation)| {
                             rotation.map(|rotation| {
@@ -1402,6 +1455,9 @@ impl Viewer {
         let shift = ctx.input(|i| i.modifiers.shift);
         let pressed = |k| ctx.input(|i| i.key_pressed(k));
         let copy = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)));
+        if !typing && self.redaction.is_some() && shortcut(Key::Z) {
+            self.undo_redaction_mark();
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)) {
             self.save(SaveTo::As);
         }
@@ -2192,6 +2248,10 @@ impl Viewer {
             self.offset = viewport.min.to_vec2();
             let (rect, response) = ui.allocate_exact_size(content, Sense::click_and_drag());
             self.draw_pages(ui, rect.min, viewport);
+            if self.redaction.is_some() {
+                self.pointer(ui, &response, rect.min);
+                return;
+            }
             self.draw_fields(ui, rect.min);
             self.draw_hotspots(ui, rect.min);
             self.draw_pick(ui, rect.min);
@@ -2421,6 +2481,9 @@ impl Viewer {
                     }
                 }
             }
+            if let Some(redaction) = &self.redaction {
+                redaction.paint(&page_painter, page, page_rect);
+            }
         }
 
         // Ask the workers for what is missing, most urgent first: sharp
@@ -2592,13 +2655,18 @@ impl Viewer {
             self.zoom_by(f64::from(zoom_delta).sqrt(), anchor);
         }
 
-        if self.detect_pointer(ui, response, origin) {
+        if self.redaction_pointer(ui, response, to_layout)
+            || self.detect_pointer(ui, response, origin)
+        {
             return;
         }
         let at = response
             .interact_pointer_pos()
             .or(response.hover_pos())
             .map(to_layout);
+        if self.geometry_pointer(ui, response, origin) {
+            return;
+        }
         if response.secondary_clicked()
             && let Some(p) = response.interact_pointer_pos()
         {
@@ -2711,6 +2779,9 @@ impl eframe::App for Viewer {
         self.take_handovers();
         self.window_ui(ui, Some(frame));
         self.show_windows(&ctx);
+        if !self.quit || !self.closing {
+            self.store_workspace();
+        }
     }
 }
 
@@ -2741,6 +2812,7 @@ impl Viewer {
         if self.locked.is_none() {
             self.locked = self.locked_next.pop_front();
         }
+        self.restore_workspace_tick();
         self.finish_saves();
         self.receive();
         self.start_automatic_read(&ctx);
@@ -2765,9 +2837,14 @@ impl Viewer {
         #[cfg(not(target_os = "macos"))]
         let _ = (frame, title_bar);
         self.organize_window(&ctx);
+        self.scan_cleanup_window(&ctx);
+        self.compare_window(&ctx);
+        self.navigation_window(&ctx);
         self.tab_bar(ui);
         self.update_tick(&ctx);
+        self.redaction_bar(ui);
         self.tool_bar(ui);
+        self.geometry_bar(ui);
         self.fields_bar(ui);
         self.safety_notice(ui);
         if self.settings.sidebar {
@@ -2801,6 +2878,7 @@ impl Viewer {
         self.print_window(&ctx);
         self.download_progress(&ctx);
         self.pad_window(&ctx);
+        self.geometry_text_window(&ctx);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);
         self.checkpoint_recovery(&ctx);

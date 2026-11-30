@@ -385,6 +385,7 @@ version = "1.2.1"
 dependencies = [
  "arboard",
  "atelier-crypto",
+ "atelier-filters",
  "atelier-form",
  "atelier-ocr",
  "atelier-pgp",
@@ -455,6 +456,7 @@ dependencies = [
  "atelier-raster",
  "atelier-render",
  "atelier-syntax",
+ "atelier-view",
 ]
 
 [[package]]

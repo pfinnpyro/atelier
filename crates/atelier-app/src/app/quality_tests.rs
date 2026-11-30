@@ -53,22 +53,105 @@ fn wait_for(mut poll: impl FnMut() -> bool) {
     }
 }
 
+fn benchmark_scan(pages: usize) -> Vec<u8> {
+    use atelier_syntax::{Dict, Name, ObjRef, Object, Stream};
+
+    let text_doc = Document::open(fixture(1)).unwrap();
+    let mut text = text_doc.update();
+    let content = b"BT /Helv 13 Tf 16 TL 20 167 Td (Atelier Scan Benchmark) Tj T* (Receive the first page.) Tj T* (Page rotation and text.) Tj T* (Search forms and invoices.) Tj T* (Check the scanned copy.) Tj T* (The quick brown fox.) Tj T* (Quarterly report 2026.) Tj ET";
+    text.set(
+        ObjRef::new(5, 0),
+        Object::Stream(Stream {
+            dict: Dict::new(),
+            data: Arc::from(&content[..]),
+        }),
+    );
+    let text_doc = Document::open(text.to_bytes().unwrap()).unwrap();
+    let options = atelier_render::RenderOptions {
+        scale: 2.5,
+        annotations: false,
+        ..Default::default()
+    };
+    let image = atelier_render::render_page(&text_doc, &text_doc.pages().unwrap()[0], &options)
+        .unwrap()
+        .pixmap;
+    let scan = Document::open(fixture(pages)).unwrap();
+    let mut update = scan.update();
+    let mut image_dict = Dict::new();
+    image_dict.insert("Subtype", Object::Name(Name::from("Image")));
+    image_dict.insert("Width", Object::Integer(image.width() as i64));
+    image_dict.insert("Height", Object::Integer(image.height() as i64));
+    image_dict.insert("BitsPerComponent", Object::Integer(8));
+    image_dict.insert("ColorSpace", Object::Name(Name::from("DeviceGray")));
+    let image = update.add(Object::Stream(Stream {
+        dict: image_dict,
+        data: atelier_view::gray_of_rgba(image.data()).into(),
+    }));
+    update.set(
+        ObjRef::new(5, 0),
+        Object::Stream(Stream {
+            dict: Dict::new(),
+            data: Arc::from(&b"q 200 0 0 200 0 0 cm /Scan Do Q"[..]),
+        }),
+    );
+    for (index, page) in scan.pages().unwrap().iter().enumerate() {
+        let mut images = Dict::new();
+        images.insert("Scan", Object::Reference(image));
+        let mut resources = page.resources.clone();
+        resources.insert("XObject", Object::Dict(images));
+        let mut dict = page.dict.clone();
+        dict.insert("Resources", Object::Dict(resources));
+        dict.remove(b"Annots");
+        if index < 3 {
+            dict.insert("Rotate", Object::Integer(90 * (index as i64 + 1)));
+        }
+        update.set(page.obj_ref.unwrap(), Object::Dict(dict));
+    }
+    update.to_bytes().unwrap()
+}
+
 #[test]
-#[ignore = "set ATELIER_QA_OPEN_PDF to benchmark a local PDF"]
-fn measure_time_to_first_page() {
-    let path = PathBuf::from(std::env::var_os("ATELIER_QA_OPEN_PDF").unwrap());
+#[ignore = "run explicitly to measure the viewer pipeline, optionally with pinned OCR models"]
+fn measure_scan_pipeline() {
+    let scratch = super::security_provider::Scratch::new().unwrap();
+    let supplied = std::env::var_os("ATELIER_QA_OPEN_PDF").map(PathBuf::from);
+    let path = supplied.clone().unwrap_or_else(|| {
+        let path = scratch.0.join("Rotated scans.pdf");
+        std::fs::write(&path, benchmark_scan(20)).unwrap();
+        path
+    });
+    let models = std::env::var_os("ATELIER_QA_OCR_MODELS").map(PathBuf::from);
+    if let Some(models) = &models {
+        assert!(
+            atelier_ocr::models::installed(models),
+            "missing pinned OCR models"
+        );
+    }
     let ctx = egui::Context::default();
     let mut viewer = Viewer::initialize(
         &eframe::CreationContext::_new_kittest(ctx.clone()),
         Settings {
             check_updates: false,
+            ocr: false,
+            orient_on_open: true,
+            ocr_workers: std::env::var("ATELIER_QA_OCR_WORKERS")
+                .ok()
+                .map_or(0, |value| value.parse().expect("OCR worker count")),
             ..Default::default()
         },
     );
+    viewer.benchmark_ocr_models = models.clone();
     let start = Instant::now();
     viewer.open_path(&path);
-    let mut installed = None;
-    wait_for(|| {
+    let mut loaded = None;
+    let mut first = None;
+    let mut sharp = std::array::from_fn::<_, 3, _>(|_| HashMap::new());
+    let mut scan_started = None;
+    let mut ocr_first = None;
+    let mut last_ocr = None;
+    let mut read = 0;
+    let deadline = start + Duration::from_secs(120);
+    let (finalized, orientation, finished) = loop {
         let mut frame = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0))),
@@ -77,94 +160,108 @@ fn measure_time_to_first_page() {
             |ui| viewer.window_ui(ui, None),
         );
         frame.textures_delta.clear();
-        if let Some(open) = viewer.open.as_ref() {
-            installed.get_or_insert_with(|| start.elapsed());
-            open.tiles.bytes() > 0
-        } else {
-            false
-        }
-    });
-    eprintln!(
-        "Document ready: {:?}. First page tile drawn: {:?}. Cross-reference repaired: {}.",
-        installed.unwrap(),
-        start.elapsed(),
-        viewer.open.as_ref().unwrap().doc.was_repaired()
-    );
-    if std::env::var_os("ATELIER_QA_OCR").is_some() {
-        let mut first = None;
-        let mut first_start = None;
-        let mut drawn = std::array::from_fn::<_, 3, _>(|_| HashMap::new());
-        let mut sharp = std::array::from_fn::<_, 3, _>(|_| HashMap::new());
-        let limit = start + Duration::from_secs(100);
-        loop {
-            let mut frame = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0))),
-                    ..Default::default()
-                },
-                |ui| viewer.window_ui(ui, None),
-            );
-            frame.textures_delta.clear();
-            let open = viewer.open.as_ref().unwrap();
-            for (page, times) in drawn.iter_mut().enumerate().take(open.layout.page_count()) {
-                if open.tiles.page_tiles(page).next().is_some() {
-                    times
-                        .entry(open.session.rotation(page))
-                        .or_insert_with(|| start.elapsed());
-                }
+        let elapsed = start.elapsed();
+        if let Some(open) = &viewer.open {
+            loaded.get_or_insert(elapsed);
+            if open.tiles.page_tiles(0).next().is_some() {
+                first.get_or_insert(elapsed);
+            }
+            if open.automatic_read_at.is_none() {
+                scan_started.get_or_insert(elapsed);
+            }
+            let scale = super::scale_key(open.layout.zoom(), f64::from(ctx.pixels_per_point()));
+            for (page, times) in sharp.iter_mut().enumerate().take(open.layout.page_count()) {
                 if let Some(rect) = open.layout.page_rect(page) {
-                    let scale =
-                        super::scale_key(open.layout.zoom(), f64::from(ctx.pixels_per_point()));
-                    let expected = atelier_view::tiles_at_scale(&open.layout, rect, scale);
-                    if expected
-                        .iter()
+                    let expected: Vec<_> = atelier_view::tiles_at_scale(&open.layout, rect, scale)
+                        .into_iter()
                         .filter(|(key, _)| key.page == page)
-                        .all(|(key, _)| open.tiles.contains(key))
+                        .collect();
+                    if !expected.is_empty()
+                        && expected.iter().all(|(key, _)| open.tiles.contains(key))
                     {
-                        sharp[page]
-                            .entry(open.session.rotation(page))
-                            .or_insert_with(|| start.elapsed());
+                        times.entry(open.session.rotation(page)).or_insert(elapsed);
                     }
                 }
             }
-            if let Some(run) = &open.orienting {
-                first_start.get_or_insert_with(|| start.elapsed());
-                if run.done.load(std::sync::atomic::Ordering::Relaxed) >= 3 && first.is_none() {
-                    first = Some(start.elapsed());
-                    eprintln!(
-                        "First three orientation results: {:?}; {:?}.",
-                        first.unwrap(),
-                        (0..3)
-                            .map(|p| (
-                                open.session.rotation(p),
-                                open.ocr_text(p).map_or(0, |t| t.glyphs.len())
-                            ))
-                            .collect::<Vec<_>>()
-                    );
+            if models.is_some() {
+                let recognized = open.ocr_texts.lock().unwrap();
+                let available = recognized
+                    .keys()
+                    .filter(|page| open.text.contains_key(page))
+                    .count();
+                if available > read {
+                    read = available;
+                    ocr_first.get_or_insert(elapsed);
+                    last_ocr = Some(elapsed);
                 }
-            } else if first_start.is_some() {
-                eprintln!(
-                    "Completed {} pages at {:?}.",
-                    open.layout.page_count(),
-                    start.elapsed()
-                );
-                let times = drawn
-                    .iter()
-                    .enumerate()
-                    .map(|(page, times)| times.get(&open.session.rotation(page)).copied())
-                    .collect::<Vec<_>>();
-                eprintln!("First correct render for pages 1–3: {times:?}.");
-                let times = sharp
-                    .iter()
-                    .enumerate()
-                    .map(|(page, times)| times.get(&open.session.rotation(page)).copied())
-                    .collect::<Vec<_>>();
-                eprintln!("All sharp tiles for pages 1–3: {times:?}.");
-                break;
             }
-            assert!(Instant::now() < limit);
-            std::thread::sleep(Duration::from_millis(8));
+            if scan_started.is_some() && open.orienting.is_none() {
+                let rotations: Vec<_> = (0..open.layout.page_count().min(3))
+                    .map(|page| open.session.rotation(page))
+                    .collect();
+                if first.is_some()
+                    && rotations
+                        .iter()
+                        .enumerate()
+                        .all(|(page, rotation)| sharp[page].contains_key(rotation))
+                {
+                    let orientation = open.benchmark_orientation[..rotations.len()]
+                        .iter()
+                        .map(|result| result.unwrap().duration_since(start))
+                        .collect::<Vec<_>>();
+                    break (rotations, orientation, elapsed);
+                }
+            }
         }
+        assert!(
+            Instant::now() < deadline,
+            "scan pipeline stalled, first={first:?}, sharp={sharp:?}, OCR pages={read}, error={:?}",
+            viewer.error
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let first = first.unwrap();
+    let rendered: Vec<_> = finalized
+        .iter()
+        .enumerate()
+        .map(|(page, rotation)| sharp[page][rotation])
+        .collect();
+    let first_three = *rendered.iter().chain(&orientation).max().unwrap();
+    println!("Document ready: {:?}", loaded.unwrap());
+    println!("First visible page tile: {first:?} (target 1 s)");
+    println!("First sharp render at each final orientation: {rendered:?}, rotations {finalized:?}");
+    println!(
+        "First orientation results: {orientation:?}; all orientation work complete by {finished:?}"
+    );
+    println!("First three rendered and oriented: {first_three:?} (target 3 s)");
+    if supplied.is_none() {
+        assert_eq!(finalized, vec![0; 3], "synthetic scans should be upright");
+    }
+    let strict = std::env::var_os("ATELIER_QA_STRICT").is_some();
+    if models.is_some() {
+        let last = last_ocr.expect("no OCR text delivered");
+        let first_ocr = ocr_first.unwrap();
+        let work = (last - scan_started.unwrap()).as_secs_f64();
+        let rate = read as f64 / work.max(0.001);
+        println!(
+            "First searchable scan: {first_ocr:?}; last: {last:?}; {read} pages, {rate:.2} pages/s (target 1 page/s)"
+        );
+        if supplied.is_none() {
+            assert_eq!(read, 20, "every synthetic scan must become searchable");
+        }
+        if strict {
+            assert!(rate >= 1.0, "OCR rate was {rate:.2} pages/s");
+        }
+    }
+    if strict {
+        assert!(
+            first <= Duration::from_secs(1),
+            "first visible page took {first:?}"
+        );
+        assert!(
+            first_three <= Duration::from_secs(3),
+            "first three rendered and oriented took {first_three:?}"
+        );
     }
 }
 

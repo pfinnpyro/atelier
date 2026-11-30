@@ -191,7 +191,7 @@ impl Viewer {
     }
 
     /// A new window, optionally with a transferred tab and screen position.
-    fn child(&self, tab: Option<Parked>, at: Option<Pos2>) -> Child {
+    pub(super) fn child(&self, tab: Option<Parked>, at: Option<Pos2>) -> Child {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let size = self
             .ctx
@@ -243,6 +243,7 @@ impl Viewer {
             return;
         }
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        self.store_workspace();
         self.windows.clear();
     }
 

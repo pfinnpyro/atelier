@@ -14,9 +14,9 @@ use crate::recent::same_file;
 /// A file in a tab that is not in front.
 pub(super) struct Parked {
     pub(super) open: Open,
-    zoom_mode: ZoomMode,
+    pub(super) zoom_mode: ZoomMode,
     offset: Vec2,
-    current_page: usize,
+    pub(super) current_page: usize,
     search_input: String,
     search: Search,
     selection: Option<Selection>,
@@ -27,10 +27,10 @@ pub(super) struct Parked {
 }
 
 pub(super) struct ClosedTab {
-    path: PathBuf,
-    page: usize,
-    mode: ZoomMode,
-    zoom: f64,
+    pub(super) path: PathBuf,
+    pub(super) page: usize,
+    pub(super) mode: ZoomMode,
+    pub(super) zoom: f64,
 }
 
 impl Viewer {
@@ -155,9 +155,14 @@ impl Viewer {
     /// Clears what belongs to the file that was in front.
     pub(super) fn after_switch(&mut self) {
         self.organize = Default::default();
+        self.scan_cleanup = None;
+        self.compare = None;
+        self.redaction = None;
+        self.navigation = None;
         self.selecting = false;
         self.menu = None;
         self.annotate.reset();
+        self.geometry = Default::default();
         self.inspector.reset();
         self.colors.reset();
         self.print = Default::default();
