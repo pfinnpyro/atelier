@@ -390,7 +390,9 @@ pub(crate) fn text_appearance(
                 } else {
                     auto_size_multiline(font, &shown, inner_w, h - 2.0 * pad, da)
                 };
-                let lines = wrap_measured(&shown, inner_w, |s| spaced_width(font, s, size, da));
+                let lines = atelier_render::wrap_measured(&shown, inner_w, |s| {
+                    spaced_width(font, s, size, da)
+                });
                 let mut y = h - pad - asc * size;
                 for line in lines {
                     let (bytes, l) = encode_lossy(font, &line);
@@ -650,7 +652,8 @@ fn align(q: u8, pad: f64, w: f64, tw: f64) -> f64 {
 fn auto_size_multiline(font: &TextFont, text: &str, w: f64, h: f64, da: &DefaultAppearance) -> f64 {
     let mut size = MAX_AUTO_SIZE_MULTILINE;
     while size > MIN_AUTO_SIZE {
-        let lines = wrap_measured(text, w, |s| spaced_width(font, s, size, da)).len() as f64;
+        let lines = atelier_render::wrap_measured(text, w, |s| spaced_width(font, s, size, da))
+            .len() as f64;
         if lines * line_step(size, da) <= h {
             return size;
         }
@@ -681,42 +684,6 @@ fn spaced_width(font: &TextFont, text: &str, size: f64, da: &DefaultAppearance) 
     font.width(&bytes) * size
         + chars.saturating_sub(1) as f64 * da.character_spacing
         + spaces as f64 * da.word_spacing
-}
-
-fn wrap_measured(text: &str, width: f64, w: impl Fn(&str) -> f64) -> Vec<String> {
-    let mut lines = Vec::new();
-    let text = text.replace("\r\n", "\n");
-    for para in text.split(['\n', '\r']) {
-        let mut line = String::new();
-        for word in para.split_inclusive(' ') {
-            let candidate = format!("{line}{word}");
-            if w(candidate.trim_end()) <= width {
-                line = candidate;
-                continue;
-            }
-            if !line.is_empty() {
-                lines.push(line.trim_end().to_string());
-                line.clear();
-            }
-            if w(word.trim_end()) <= width {
-                line.push_str(word);
-                continue;
-            }
-            // A word wider than the box: break it between characters.
-            for c in word.chars() {
-                let mut next = line.clone();
-                next.push(c);
-                if !line.is_empty() && w(next.trim_end()) > width {
-                    lines.push(std::mem::take(&mut line));
-                    line.push(c);
-                } else {
-                    line = next;
-                }
-            }
-        }
-        lines.push(line.trim_end().to_string());
-    }
-    lines
 }
 
 fn dict_of(doc: &Document, dict: &Dict, key: &[u8]) -> Dict {

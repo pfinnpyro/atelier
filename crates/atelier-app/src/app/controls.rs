@@ -9,6 +9,20 @@ use crate::settings::ButtonDisplay;
 /// display scale.
 pub(super) use crate::icons::Icon;
 
+pub(super) fn wrapped_tool_row(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    let reserved_height = ui.available_height();
+    ui.horizontal_wrapped(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        contents(ui);
+    });
+    // Panels anchor and clip using their previous height. Lay out again when
+    // a resize or tool switch changes the number of rows.
+    if (ui.min_rect().height() - reserved_height).abs() > 1.0 {
+        ui.ctx().request_discard("tool panel height changed");
+        ui.ctx().request_repaint();
+    }
+}
+
 fn icon(ui: &egui::Ui, rect: egui::Rect, kind: Icon, color: egui::Color32) {
     kind.image().tint(color).paint_at(
         ui,
@@ -78,29 +92,36 @@ pub(super) fn toolbar_button(
     label: &str,
     kind: Icon,
     display: ButtonDisplay,
+    enabled: bool,
     selected: bool,
 ) -> Response {
-    let width = content_width(ui, label, display);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), egui::Sense::hover());
-    let response = response(ui, rect, ui.auto_id_with(label), label);
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
-    });
-    let visuals = ui.style().interact_selectable(&response, selected);
-    let fill = if selected {
-        ui.visuals().selection.bg_fill
-    } else {
-        visuals.weak_bg_fill
-    };
-    ui.painter().rect(
-        rect,
-        6.0,
-        fill,
-        Stroke::new(1.0, visuals.bg_stroke.color),
-        egui::StrokeKind::Inside,
-    );
-    content(ui, rect, label, kind, display, visuals.text_color());
-    response.on_hover_text(label)
+    ui.add_enabled(enabled, |ui: &mut egui::Ui| {
+        let width = content_width(ui, label, display);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), egui::Sense::hover());
+        let response = response(ui, rect, ui.auto_id_with(label), label);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+        });
+        let visuals = ui.style().interact_selectable(&response, selected);
+        let fill = if selected {
+            ui.visuals().selection.bg_fill
+        } else {
+            visuals.weak_bg_fill
+        };
+        ui.painter().rect(
+            rect,
+            6.0,
+            fill,
+            Stroke::new(1.0, visuals.bg_stroke.color),
+            egui::StrokeKind::Inside,
+        );
+        content(ui, rect, label, kind, display, visuals.text_color());
+        response.on_hover_text(label)
+    })
+}
+
+pub(super) fn split_button_size(ui: &egui::Ui, label: &str, display: ButtonDisplay) -> Vec2 {
+    Vec2::new(content_width(ui, label, display) + 25.0, HEIGHT)
 }
 
 /// Fixed geometry: hover changes only paint, never margins or border width.
@@ -111,9 +132,9 @@ pub(super) fn split_button(
     display: ButtonDisplay,
     menu_help: &str,
 ) -> (Response, Response) {
-    let width = content_width(ui, label, display);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width + 25.0, HEIGHT), egui::Sense::hover());
-    let main_rect = rect.with_max_x(rect.min.x + width);
+    let size = split_button_size(ui, label, display);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let main_rect = rect.with_max_x(rect.max.x - 25.0);
     let arrow_rect = rect.with_min_x(main_rect.max.x);
     let main = response(ui, main_rect, ui.auto_id_with((label, "primary")), label);
     let arrow = response(ui, arrow_rect, ui.auto_id_with((label, "menu")), menu_help);
@@ -311,7 +332,7 @@ mod tests {
                             let (main, arrow) =
                                 split_button(ui, "Open", Icon::Open, display, "Recent files");
                             let next =
-                                toolbar_button(ui, "Fit page", Icon::FitPage, display, false);
+                                toolbar_button(ui, "Fit page", Icon::FitPage, display, true, false);
                             assert_eq!(main.rect.height(), HEIGHT);
                             assert_eq!(arrow.rect.height(), HEIGHT);
                             assert_eq!(main.rect.right(), arrow.rect.left());

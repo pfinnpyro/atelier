@@ -243,6 +243,12 @@ impl Session {
             crate::Markup::TextLine { strike, .. } => {
                 if *strike { "Strikeout" } else { "Underline" }.into()
             }
+            crate::Markup::Box { content, .. } => match content {
+                crate::BoxContent::Rectangle => "Rectangle",
+                crate::BoxContent::Ellipse => "Ellipse",
+                crate::BoxContent::Text(_) => "Text box",
+            }
+            .into(),
             crate::Markup::Ink { .. } => "Ink / signature".into(),
         }
     }
@@ -297,6 +303,44 @@ impl Session {
                 Self::annot_summary(&annot),
                 Some(page),
             );
+            self.annots.push((slot, annot));
+        }
+    }
+
+    /// Replaces an added annotation in one undoable edit.
+    pub fn replace_annot(&mut self, index: usize, annot: NewAnnot) -> Option<usize> {
+        let (index, slot, page) = self
+            .annots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (slot, _))| {
+                Some((index, *slot, self.order.iter().position(|s| s == slot)?))
+            })
+            .nth(index)?;
+        self.remember_annots(slot);
+        let before = Self::annot_summary(&self.annots[index].1);
+        self.touch(
+            format!("Edit annotation on page {}", page + 1),
+            before,
+            Self::annot_summary(&annot),
+            Some(page),
+        );
+        self.annots[index].1 = annot;
+        Some(page)
+    }
+
+    /// Replaces an original annotation in one undoable edit.
+    pub fn replace_saved_annot(&mut self, page: usize, ordinal: usize, annot: NewAnnot) {
+        if let Some(&slot) = self.order.get(page) {
+            self.remember_annots(slot);
+            self.touch(
+                format!("Edit saved annotation on page {}", page + 1),
+                String::new(),
+                Self::annot_summary(&annot),
+                Some(page),
+            );
+            self.removed_annots.insert((slot, ordinal));
+            self.review_edits.remove(&(slot, ordinal));
             self.annots.push((slot, annot));
         }
     }

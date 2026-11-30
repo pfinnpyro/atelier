@@ -511,45 +511,397 @@ fn subsequent_changes_group_forms_and_annotations_and_show_unknown_objects() {
     assert!(summary.unclassified_objects > 0);
 }
 
+pub(super) fn toolbar_control_bounds(output: &egui::FullOutput) -> HashMap<String, Rect> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let label = match node.role() {
+                egui::Role::TextInput
+                    if !matches!(node.label(), Some("Document editor" | "Table cell editor")) =>
+                {
+                    "Zoom field"
+                }
+                egui::Role::SpinButton => "Stroke width",
+                egui::Role::ComboBox | egui::Role::Label => node.value()?,
+                _ => node.label()?,
+            };
+            let rect = node.bounds()?;
+            Some((
+                label.to_owned(),
+                Rect::from_min_max(
+                    egui::pos2(rect.x0 as f32, rect.y0 as f32),
+                    egui::pos2(rect.x1 as f32, rect.y1 as f32),
+                ),
+            ))
+        })
+        .collect()
+}
+
+pub(super) fn toolbar_click(pos: Pos2) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
 #[test]
-fn toolbar_and_tab_strip_leave_document_space_in_narrow_scaled_windows() {
-    for (width, scale) in [(360.0, 1.0), (320.0, 1.5), (280.0, 2.0)] {
-        let ctx = egui::Context::default();
-        let creation = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut viewer = Viewer::initialize(&creation, Settings::default());
-        viewer.settings.ocr = false;
-        viewer.settings.orient_on_open = false;
-        viewer
-            .settings
-            .toolbar_display
-            .fill(crate::settings::ButtonDisplay::IconAndText);
-        for title in ["First document.pdf", "Second document with a long name.pdf"] {
-            viewer.open_bytes(fixture(1), title.into(), None);
-        }
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 460.0));
-        let mut input = egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
+fn annotation_and_redaction_controls_fit_at_narrow_widths() {
+    let mut viewer = viewer();
+    let ctx = viewer.ctx.clone();
+    ctx.enable_accesskit();
+    controls::style(&ctx);
+    viewer.open_bytes(fixture(1), "Editing.pdf".into(), None);
+    viewer
+        .annotate
+        .use_signature(vec![vec![Point::new(0.0, 0.0), Point::new(1.0, 0.4)]]);
+
+    let inks = ["Blue ink", "Black ink", "Red ink", "Green ink"];
+    for (width, scale) in [(800.0, 2.0), (420.0, 1.25), (320.0, 1.5), (280.0, 2.0)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 500.0));
+        let draw = |viewer: &mut Viewer, events| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            let mut available = 0.0;
+            let mut output = ctx.run_ui(input, |ui| {
+                viewer.redaction_bar(ui);
+                viewer.tool_bar(ui);
+                available = ui.available_height();
+            });
+            output.textures_delta.clear();
+            assert!(available >= 320.0, "document area {available} at {width}pt");
+            toolbar_control_bounds(&output)
         };
-        input
-            .viewports
-            .get_mut(&egui::ViewportId::ROOT)
-            .unwrap()
-            .native_pixels_per_point = Some(scale);
-        let mut output = ctx.run_ui(input, |ui| {
-            egui::Panel::top("toolbar").show(ui, |ui| viewer.toolbar(ui));
-            viewer.tab_bar(ui);
-            assert!(ui.available_height() >= 200.0);
-            assert!((ui.ctx().pixels_per_point() - scale).abs() < f32::EPSILON);
-        });
-        output.textures_delta.clear();
-        assert!(!output.shapes.is_empty());
+        let assert_fit = |bounds: &HashMap<String, Rect>, labels: &[&str]| {
+            for (i, label) in labels.iter().enumerate() {
+                let rect = *bounds
+                    .get(*label)
+                    .unwrap_or_else(|| panic!("missing {label} at {width}pt"));
+                assert!(
+                    screen.expand(0.5).contains_rect(rect),
+                    "{label} {rect:?} at {width}pt"
+                );
+                for other in &labels[..i] {
+                    let overlap = rect.intersect(bounds[*other]);
+                    assert!(
+                        overlap.width() <= 0.5 || overlap.height() <= 0.5,
+                        "{label} overlaps {other} at {width}pt"
+                    );
+                }
+            }
+        };
+
+        viewer.set_tool(annotate::Tool::Note);
+        let note = draw(&mut viewer, vec![]);
+        assert_fit(&note, &["Comment: click where it goes.", "Done"]);
+        draw(&mut viewer, toolbar_click(note["Done"].center()));
+        assert_eq!(viewer.annotate.tool, annotate::Tool::Select);
+
+        viewer.set_tool(annotate::Tool::Sign);
+        let signature = draw(&mut viewer, vec![]);
+        let mut labels = vec![
+            "Sign: click where your signature goes.",
+            "Draw a new signature…",
+            "Done",
+        ];
+        labels.extend(inks);
+        assert_fit(&signature, &labels);
+
+        viewer.set_tool(annotate::Tool::Draw);
+        let drawing = draw(&mut viewer, vec![]);
+        let mut labels = vec![
+            "Draw",
+            "Erase strokes",
+            "Erase last stroke",
+            "Clear drawing",
+            "Stroke width",
+            "Done",
+        ];
+        labels.extend(inks);
+        assert_fit(&drawing, &labels);
+        for ink in inks {
+            assert!((drawing[ink].center().y - drawing[inks[0]].center().y).abs() <= 0.5);
+        }
+
+        viewer.open_redaction();
+        assert_eq!(viewer.annotate.tool, annotate::Tool::Select);
+        viewer.run_command(crate::commands::Command::Draw);
+        assert_eq!(viewer.annotate.tool, annotate::Tool::Select);
+        let redact = draw(&mut viewer, vec![]);
+        let redaction = [
+            "Redaction",
+            "Area",
+            "Text",
+            "Image",
+            "Table cells",
+            "Find text…",
+            "No selections",
+            "Undo mark",
+            "Preserve text and vectors",
+            "Export copy…",
+            "Exit redaction",
+        ];
+        assert_fit(&redact, &redaction);
+        draw(
+            &mut viewer,
+            toolbar_click(redact["Preserve text and vectors"].center()),
+        );
+        let modes = draw(&mut viewer, vec![]);
+        assert_fit(&modes, &["Export page images"]);
+        draw(
+            &mut viewer,
+            toolbar_click(modes["Export page images"].center()),
+        );
+        let raster = draw(&mut viewer, vec![]);
+        let mut redaction = redaction;
+        *redaction
+            .iter_mut()
+            .find(|label| **label == "Preserve text and vectors")
+            .unwrap() = "Export page images";
+        assert_fit(&raster, &redaction);
+        draw(
+            &mut viewer,
+            toolbar_click(raster["Exit redaction"].center()),
+        );
+        assert!(viewer.redaction.is_none());
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[test]
+fn toolbar_controls_fit_without_overlap_in_narrow_scaled_windows() {
+    use crate::chrome::ToolbarChrome;
+    use crate::settings::{ButtonDisplay, MenuDisplay};
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut viewer = Viewer::initialize(
+        &eframe::CreationContext::_new_kittest(ctx.clone()),
+        Settings {
+            check_updates: false,
+            ocr: false,
+            orient_on_open: false,
+            ..Default::default()
+        },
+    );
+    for title in ["First document.pdf", "Second document with a long name.pdf"] {
+        viewer.open_bytes(fixture(1), title.into(), None);
+    }
+    viewer.error = Some("Problem fixture".into());
+    viewer.notice = Some("Notice fixture".into());
+    viewer
+        .open
+        .as_mut()
+        .unwrap()
+        .warnings
+        .insert("Warning fixture".into());
+
+    let window_buttons = ["Minimize window", "Maximize window", "Close window"];
+    let document_buttons = [
+        "Page pictures and outline",
+        "Open",
+        "Recent files",
+        "Save",
+        "Save options",
+        "Zoom out",
+        "Zoom field",
+        "Zoom in",
+        "Fit width",
+        "Fit page",
+        "Side by side",
+        "Organize",
+        "Inspector sidebar",
+        "Toggle comments pane",
+        "Problem",
+        "Notice",
+        "⚠ 1",
+    ];
+    let menu_buttons = ["File", "Edit", "View", "Go", "Tools", "Help", "Atelier"];
+    for chrome in [
+        ToolbarChrome::Windows,
+        ToolbarChrome::Mac {
+            traffic_light_width: 78.0,
+        },
+        ToolbarChrome::Native,
+    ] {
+        for style in [
+            ButtonDisplay::IconAndText,
+            ButtonDisplay::TextOnly,
+            ButtonDisplay::IconOnly,
+        ] {
+            viewer.settings.toolbar_display.fill(style);
+            for (menu, expanded) in [
+                (MenuDisplay::Button, false),
+                (MenuDisplay::Expandable, false),
+                (MenuDisplay::Expandable, true),
+                (MenuDisplay::TopBar, false),
+            ] {
+                for (width, scale) in [
+                    (1100.0, 1.0),
+                    (800.0, 1.0),
+                    (450.0, 1.25),
+                    (400.0, 1.25),
+                    (320.0, 1.5),
+                    (280.0, 2.0),
+                ] {
+                    let case = format!("{chrome:?} at {width}pt for {menu:?}/{style:?}");
+                    viewer.menu_expanded = expanded;
+                    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 460.0));
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(scale);
+                    let mut toolbar = Rect::NOTHING;
+                    let mut output = ctx.run_ui(input, |ui| {
+                        toolbar = egui::Panel::top("toolbar")
+                            .show(ui, |ui| viewer.toolbar_with_chrome(ui, chrome, menu))
+                            .response
+                            .rect;
+                        viewer.tab_bar(ui);
+                        let min_height = if menu == MenuDisplay::Button {
+                            200.0
+                        } else {
+                            150.0
+                        };
+                        assert!(
+                            ui.available_height() >= min_height,
+                            "document area for {case}"
+                        );
+                        assert!((ui.ctx().pixels_per_point() - scale).abs() < f32::EPSILON);
+                    });
+                    output.textures_delta.clear();
+                    let bounds = toolbar_control_bounds(&output);
+
+                    let mut expected = Vec::new();
+                    match (menu, expanded) {
+                        (MenuDisplay::Button, _) => expected.push("Menu"),
+                        (MenuDisplay::Expandable, false) => expected.push("Expand menu"),
+                        (MenuDisplay::Expandable, true) => expected.push("Collapse menu"),
+                        (MenuDisplay::TopBar, _) => {}
+                    }
+                    if expanded || menu == MenuDisplay::TopBar {
+                        expected.extend(menu_buttons);
+                    }
+                    if !expanded {
+                        expected.extend(document_buttons);
+                        assert!(bounds["Zoom field"].width() >= 53.0);
+                    }
+                    if matches!(chrome, ToolbarChrome::Windows) {
+                        expected.extend(window_buttons);
+                        assert!(bounds["Close window"].top() < toolbar.top() + 8.0);
+                        assert!(bounds["Close window"].right() > toolbar.right() - 12.0);
+                        for pair in window_buttons.windows(2) {
+                            assert_eq!(bounds[pair[0]].center().y, bounds[pair[1]].center().y);
+                            assert!(bounds[pair[0]].right() < bounds[pair[1]].left());
+                        }
+                    }
+                    if let ToolbarChrome::Mac {
+                        traffic_light_width,
+                    } = chrome
+                    {
+                        let first = expected[0];
+                        assert!(bounds[first].left() >= toolbar.left() + traffic_light_width);
+                    }
+                    let visible = screen.intersect(toolbar).expand(0.5);
+                    for (i, label) in expected.iter().enumerate() {
+                        let rect = bounds
+                            .get(*label)
+                            .unwrap_or_else(|| panic!("missing {label} for {case}"));
+                        assert!(
+                            visible.contains_rect(*rect),
+                            "{label} {rect:?} outside {visible:?} for {case}"
+                        );
+                        for other in &expected[..i] {
+                            let overlap = rect.intersect(bounds[*other]);
+                            assert!(
+                                overlap.width() <= 0.5 || overlap.height() <= 0.5,
+                                "{label} overlaps {other} for {case}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn window_buttons_send_commands_after_toolbar_reflow() {
+    use crate::chrome::ToolbarChrome;
+    use crate::settings::MenuDisplay;
+
+    let mut viewer = viewer();
+    let ctx = viewer.ctx.clone();
+    ctx.enable_accesskit();
+    controls::style(&ctx);
+    for width in [800.0, 320.0] {
+        for (label, maximized, command) in [
+            ("Minimize window", false, ViewportCommand::Minimized(true)),
+            ("Maximize window", false, ViewportCommand::Maximized(true)),
+            ("Restore window", true, ViewportCommand::Maximized(false)),
+            ("Close window", false, ViewportCommand::Close),
+        ] {
+            let mut draw = |events| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 460.0))),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .maximized = Some(maximized);
+                let mut output = ctx.run_ui(input, |ui| {
+                    egui::Panel::top("toolbar").show(ui, |ui| {
+                        viewer.toolbar_with_chrome(ui, ToolbarChrome::Windows, MenuDisplay::Button);
+                    });
+                });
+                output.textures_delta.clear();
+                output
+            };
+            let bounds = toolbar_control_bounds(&draw(Vec::new()));
+            let output = draw(toolbar_click(bounds[label].center()));
+            assert!(
+                output.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .contains(&command),
+                "{label} at {width}pt"
+            );
+        }
+    }
+}
+
 #[test]
 fn menu_layouts_keep_the_expected_controls_in_each_row() {
+    use crate::chrome::ToolbarChrome;
     use crate::settings::MenuDisplay;
 
     fn draw(viewer: &mut Viewer, events: Vec<Event>) -> HashMap<String, Pos2> {
@@ -560,26 +912,14 @@ fn menu_layouts_keep_the_expected_controls_in_each_row() {
                 events,
                 ..Default::default()
             },
-            |ui| viewer.toolbar(ui),
+            |ui| {
+                viewer.toolbar_with_chrome(ui, ToolbarChrome::Windows, viewer.settings.menu_display)
+            },
         );
         output.textures_delta.clear();
-        output
-            .platform_output
-            .accesskit_update
-            .unwrap()
-            .nodes
+        toolbar_control_bounds(&output)
             .into_iter()
-            .filter_map(|(_, node)| {
-                let label = node.label()?.to_owned();
-                let rect = node.bounds()?;
-                Some((
-                    label,
-                    egui::pos2(
-                        ((rect.x0 + rect.x1) / 2.0) as f32,
-                        ((rect.y0 + rect.y1) / 2.0) as f32,
-                    ),
-                ))
-            })
+            .map(|(label, rect)| (label, rect.center()))
             .collect()
     }
 
@@ -597,41 +937,20 @@ fn menu_layouts_keep_the_expected_controls_in_each_row() {
     assert!(!initial.contains_key("File"));
     viewer.settings.menu_display = MenuDisplay::Expandable;
     let closed = draw(&mut viewer, Vec::new());
-    let click = |pos| {
-        vec![
-            Event::PointerMoved(pos),
-            Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: Modifiers::NONE,
-            },
-            Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: Modifiers::NONE,
-            },
-        ]
-    };
-    draw(&mut viewer, click(closed["Expand menu"]));
+    draw(&mut viewer, toolbar_click(closed["Expand menu"]));
     let expanded = draw(&mut viewer, Vec::new());
     assert!(expanded.contains_key("File"));
     assert!(!expanded.contains_key("Open"));
-    if crate::chrome::custom_windows() {
-        assert!((expanded["Close window"].y - expanded["File"].y).abs() < 2.0);
-    }
-    draw(&mut viewer, click(expanded["Collapse menu"]));
+    assert!((expanded["Close window"].y - expanded["File"].y).abs() < 2.0);
+    draw(&mut viewer, toolbar_click(expanded["Collapse menu"]));
     let collapsed = draw(&mut viewer, Vec::new());
     assert!(collapsed.contains_key("Open") && !collapsed.contains_key("File"));
 
     viewer.settings.menu_display = MenuDisplay::TopBar;
     let top = draw(&mut viewer, Vec::new());
     assert!(top["File"].y < top["Open"].y);
-    if crate::chrome::custom_windows() {
-        assert!((top["Close window"].y - top["File"].y).abs() < 2.0);
-    }
-    draw(&mut viewer, click(top["File"]));
+    assert!((top["Close window"].y - top["File"].y).abs() < 2.0);
+    draw(&mut viewer, toolbar_click(top["File"]));
     let file_menu = draw(&mut viewer, Vec::new());
     assert!(file_menu.contains_key("Open Recent"));
 }

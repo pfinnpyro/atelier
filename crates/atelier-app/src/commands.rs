@@ -10,6 +10,9 @@ pub enum Command {
     Settings,
     CheckUpdates,
     Quit,
+    NewPdf,
+    EditPdfLayout,
+    EditPdfCanvas,
     Open,
     OpenRecent(usize),
     ClearRecent,
@@ -36,6 +39,9 @@ pub enum Command {
     Highlight,
     Comment,
     Draw,
+    Rectangle,
+    Ellipse,
+    TextBox,
     InkSignature,
     BackInk,
     DetectFields,
@@ -48,6 +54,7 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ActualSize,
+    LayoutGuides,
     FitWidth,
     FitPage,
     SideBySide,
@@ -97,6 +104,7 @@ impl Command {
                 | Settings
                 | CheckUpdates
                 | Quit
+                | NewPdf
                 | Open
                 | OpenRecent(_)
                 | ClearRecent
@@ -142,6 +150,9 @@ const MARK: &[Entry] = &[
     Item(C::Highlight, "Highlight Selected Text", ""),
     Check(C::Comment, "Add a Comment", ""),
     Check(C::Draw, "Draw", ""),
+    Check(C::Rectangle, "Rectangle", ""),
+    Check(C::Ellipse, "Ellipse", ""),
+    Check(C::TextBox, "Text Box", ""),
     Check(C::InkSignature, "Ink Signature…", ""),
     Item(C::BackInk, "Back Ink with a Certificate…", ""),
 ];
@@ -152,6 +163,9 @@ pub const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "File",
         entries: &[
+            Item(C::NewPdf, "New PDF", "Mod+N"),
+            Item(C::EditPdfLayout, "Edit PDF Layout", ""),
+            Item(C::EditPdfCanvas, "Edit Document", ""),
             Item(C::Open, "Open…", "Mod+O"),
             Recent,
             #[cfg(windows)]
@@ -190,6 +204,7 @@ pub const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "View",
         entries: &[
+            Check(C::LayoutGuides, "Layout Guides", ""),
             Check(C::Sidebar, "Sidebar", "F4"),
             Check(C::Comments, "Comments", ""),
             Check(C::Inspector, "Inspector", "F12"),

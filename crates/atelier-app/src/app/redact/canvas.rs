@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use atelier_raster::Point;
+use atelier_render::PageText;
 use atelier_view::Selection;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind};
 
@@ -40,8 +43,27 @@ pub(super) struct Drag {
     end: Pos2,
 }
 
+/// Cache only the most recently used page. Scanned pages can require a full
+/// render to find cell rulings, and arriving OCR can change the detected cells.
+pub(super) struct TablePage {
+    page: usize,
+    text: Option<Arc<PageText>>,
+    cells: Vec<atelier_syntax::Rect>,
+}
+
+impl TablePage {
+    fn matches(&self, page: usize, text: Option<&Arc<PageText>>) -> bool {
+        self.page == page
+            && match (self.text.as_ref(), text) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 impl Redaction {
-    fn add(&mut self, zones: Marks) {
+    pub(super) fn add(&mut self, zones: Marks) {
         let mut action = Vec::new();
         for (page, rects) in zones {
             let marks = self.marks.entry(page).or_default();
@@ -114,7 +136,7 @@ fn zone(layout: &atelier_view::Layout, page: usize, points: [Point; 4]) -> Optio
     rect.is_positive().then_some(rect)
 }
 
-fn glyph_zones(
+pub(super) fn glyph_zones(
     layout: &atelier_view::Layout,
     page: usize,
     glyphs: &[atelier_render::TextGlyph],
@@ -152,6 +174,25 @@ fn glyph_zones(
     zones
 }
 
+pub(in crate::app) fn image_quad_at(
+    doc: &atelier_syntax::Document,
+    page: &atelier_syntax::Page,
+    point: Point,
+) -> Option<[Point; 4]> {
+    atelier_render::extract_graphics(doc, page)
+        .ok()?
+        .images
+        .into_iter()
+        .rev()
+        .find(|q| {
+            let (x, y) = (q[1] - q[0], q[3] - q[0]);
+            atelier_raster::Transform::new(x.x, x.y, y.x, y.y, q[0].x, q[0].y)
+                .invert()
+                .map(|inverse| inverse.apply(point))
+                .is_some_and(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y))
+        })
+}
+
 impl Viewer {
     pub(in crate::app) fn redaction_pointer(
         &mut self,
@@ -162,7 +203,12 @@ impl Viewer {
         let Some(mut redaction) = self.redaction.take() else {
             return false;
         };
-        if redaction.saving.is_none() {
+        if redaction.saving.is_none()
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|open| Arc::ptr_eq(&redaction.source, &open.doc))
+        {
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 redaction.drag = None;
                 self.selection = None;
@@ -217,7 +263,12 @@ impl Viewer {
                     None
                 };
                 if let Some((page, rect)) = selection {
-                    let zones = self.redaction_object_zones(redaction.tool, page, rect);
+                    let zones = self.redaction_object_zones(
+                        redaction.tool,
+                        page,
+                        rect,
+                        &mut redaction.table_page,
+                    );
                     if zones.is_empty() && redaction.tool != Tool::Area {
                         self.notice = Some(format!(
                             "No {} found here. Use Area to mark this content.",
@@ -271,38 +322,87 @@ impl Viewer {
         }
         if (response.drag_stopped_by(egui::PointerButton::Primary) || response.double_clicked())
             && let Some(selection) = self.selection.take()
-            && let Some(open) = &self.open
+            && let Some(marks) = self.text_redaction_marks(selection)
         {
-            let mut marks = Marks::new();
-            for page in selection.start().page..=selection.end().page {
-                let extracted;
-                let text: &atelier_render::PageText = if let Some(text) = open.text.get(&page) {
-                    text
-                } else {
-                    let pulled = open
-                        .doc
-                        .pages()
-                        .ok()
-                        .and_then(|pages| pages.get(page))
-                        .and_then(|page| atelier_render::extract_text(&open.doc, page).ok());
-                    let Some(text) = pulled else {
-                        self.notice = Some(
-                            "Text could not be selected on every page. No mark was added.".into(),
-                        );
-                        return;
-                    };
-                    extracted = text;
-                    &extracted
-                };
-                if let Some(range) = selection.range_on(page, text.glyphs.len()) {
-                    marks.insert(page, glyph_zones(&open.layout, page, &text.glyphs[range]));
-                }
-            }
             redaction.add(marks);
         }
     }
 
-    fn redaction_object_zones(&self, tool: Tool, index: usize, selection: Rect) -> Vec<Rect> {
+    fn text_redaction_marks(&mut self, selection: Selection) -> Option<Marks> {
+        let open = self.open.as_ref()?;
+        let mut marks = Marks::new();
+        for page in selection.start().page..=selection.end().page {
+            let extracted;
+            let text = if let Some(text) = open.text.get(&page) {
+                &**text
+            } else {
+                let pulled = open.ocr_text(page).or_else(|| {
+                    let page_ref = open.doc.pages().ok()?.get(page)?;
+                    atelier_render::extract_text(&open.doc, page_ref)
+                        .ok()
+                        .map(Arc::new)
+                });
+                let Some(text) = pulled else {
+                    self.notice = Some(
+                        "Text could not be read on every selected page. No mark was added.".into(),
+                    );
+                    return None;
+                };
+                extracted = text;
+                &*extracted
+            };
+            if let Some(range) = selection.range_on(page, text.glyphs.len()) {
+                marks.insert(page, glyph_zones(&open.layout, page, &text.glyphs[range]));
+            }
+        }
+        Some(marks)
+    }
+
+    pub(in crate::app) fn can_mark_redaction(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            self.redaction
+                .as_ref()
+                .is_none_or(|draft| draft.saving.is_none() && Arc::ptr_eq(&draft.source, &open.doc))
+        })
+    }
+
+    pub(in crate::app) fn redact_selection(&mut self) {
+        if !self.can_mark_redaction() {
+            return;
+        }
+        let Some(selection) = self.selection.filter(|selection| !selection.is_empty()) else {
+            return;
+        };
+        let Some(marks) = self.text_redaction_marks(selection) else {
+            return;
+        };
+        self.open_redaction();
+        if let Some(redaction) = &mut self.redaction {
+            redaction.add(marks);
+            self.selection = None;
+        }
+    }
+
+    pub(in crate::app) fn redact_image(&mut self, page: usize, image: [Point; 4]) {
+        if !self.can_mark_redaction() {
+            return;
+        }
+        self.open_redaction();
+        let Some(open) = &self.open else { return };
+        if let Some(redaction) = &mut self.redaction
+            && let Some(rect) = zone(&open.layout, page, image)
+        {
+            redaction.add(Marks::from([(page, vec![rect])]));
+        }
+    }
+
+    fn redaction_object_zones(
+        &self,
+        tool: Tool,
+        index: usize,
+        selection: Rect,
+        table_page: &mut Option<TablePage>,
+    ) -> Vec<Rect> {
         if tool == Tool::Area {
             return selection
                 .is_positive()
@@ -329,30 +429,34 @@ impl Viewer {
             ) else {
                 return vec![];
             };
-            return atelier_render::extract_graphics(&open.doc, page)
-                .ok()
-                .into_iter()
-                .flat_map(|g| g.images)
-                .filter(|q| {
-                    let (x, y) = (q[1] - q[0], q[3] - q[0]);
-                    atelier_raster::Transform::new(x.x, x.y, y.x, y.y, q[0].x, q[0].y)
-                        .invert()
-                        .map(|inverse| inverse.apply(point))
-                        .is_some_and(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y))
-                })
-                .filter_map(to_zone)
-                .min_by(|a, b| a.area().total_cmp(&b.area()))
+            return image_quad_at(&open.doc, page, point)
+                .and_then(to_zone)
                 .into_iter()
                 .collect();
         }
-        let empty = atelier_render::PageText::default();
-        let text = open.text.get(&index).map_or(&empty, |text| text.as_ref());
-        atelier_form::detect_page(&open.doc, page, text, &[])
-            .tables
-            .into_iter()
-            .flat_map(|table| table.cells)
-            .filter_map(|cell| {
-                let r = cell.rect;
+        let text = open.text.get(&index);
+        if !table_page
+            .as_ref()
+            .is_some_and(|cached| cached.matches(index, text))
+        {
+            let empty = PageText::default();
+            let cells =
+                atelier_form::detect_page(&open.doc, page, text.map_or(&empty, Arc::as_ref), &[])
+                    .tables
+                    .into_iter()
+                    .flat_map(|table| table.cells)
+                    .map(|cell| cell.rect)
+                    .collect();
+            *table_page = Some(TablePage {
+                page: index,
+                text: text.cloned(),
+                cells,
+            });
+        }
+        table_page
+            .iter()
+            .flat_map(|page| &page.cells)
+            .filter_map(|r| {
                 let points = |i| {
                     [
                         Point::new(r.x0 + i, r.y0 + i),
@@ -410,7 +514,8 @@ mod tests {
         viewer.open_redaction();
         assert!(!viewer.organize.grid);
         let pick = Rect::from_min_max(egui::pos2(0.2, 0.5), egui::pos2(0.2, 0.5));
-        let zones = viewer.redaction_object_zones(Tool::Table, 0, pick);
+        let mut cache = None;
+        let zones = viewer.redaction_object_zones(Tool::Table, 0, pick, &mut cache);
         let open = viewer.open.as_ref().unwrap();
         let page = &open.doc.pages().unwrap()[0];
         assert_eq!(
@@ -420,7 +525,19 @@ mod tests {
             atelier_render::extract_graphics(&open.doc, page).unwrap()
         );
         viewer.open.as_mut().unwrap().layout.set_zoom(2.5);
-        assert_eq!(zones, viewer.redaction_object_zones(Tool::Table, 0, pick));
+        assert_eq!(
+            zones,
+            viewer.redaction_object_zones(Tool::Table, 0, pick, &mut cache)
+        );
+        let new_text = Arc::new(PageText::default());
+        viewer
+            .open
+            .as_mut()
+            .unwrap()
+            .text
+            .insert(0, new_text.clone());
+        viewer.redaction_object_zones(Tool::Table, 0, pick, &mut cache);
+        assert!(cache.as_ref().unwrap().matches(0, Some(&new_text)));
         let redaction = viewer.redaction.as_mut().unwrap();
         redaction.add(Marks::from([(0, zones)]));
         let copy = super::super::vector::vector_copy(&redaction.source, &redaction.marks).unwrap();
@@ -497,6 +614,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
+                    viewer.annot_keys(ui.ctx());
                     egui::CentralPanel::no_frame().show(ui, |ui| viewer.page_view(ui));
                 },
             );
@@ -525,5 +643,17 @@ mod tests {
         frame(&mut viewer, vec![]);
         assert_eq!(viewer.current_page(), 1);
         assert_eq!(viewer.redaction.as_ref().unwrap().marks[&0], vec![mark]);
+        frame(
+            &mut viewer,
+            vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        assert!(viewer.redaction.as_ref().unwrap().history.is_empty());
+        assert!(viewer.redaction.as_ref().unwrap().marks[&0].is_empty());
     }
 }

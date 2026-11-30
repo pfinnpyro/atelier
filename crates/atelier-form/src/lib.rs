@@ -25,7 +25,9 @@ use std::collections::{HashMap, HashSet};
 
 use atelier_syntax::{Dict, Document, ObjRef, Object, Rect, Result};
 
-pub use annots::{Markup, NOTE_SIZE, NewAnnot, Review, annotation_date, line_quads};
+pub use annots::{
+    BoxContent, Markup, NOTE_SIZE, NewAnnot, Review, annotation_date, box_text_fits, line_quads,
+};
 pub use da::DefaultAppearance;
 pub use detect::{
     Detected, PageInput, Source, Suggestion, Table, TableCell, detect, detect_page, lines_in_pixmap,

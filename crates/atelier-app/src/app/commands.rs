@@ -42,12 +42,46 @@ impl Viewer {
     /// Whether a menu item can be used now.
     pub(super) fn command_enabled(&self, c: Command) -> bool {
         let open = self.open.is_some();
+        if self.project_canvas_active()
+            && matches!(
+                c,
+                Command::RedactCopy
+                    | Command::RotateLeft
+                    | Command::RotateRight
+                    | Command::AutoOrient
+                    | Command::Comment
+                    | Command::Draw
+                    | Command::InkSignature
+                    | Command::Rectangle
+                    | Command::Ellipse
+                    | Command::TextBox
+                    | Command::DetectFields
+                    | Command::Organize
+                    | Command::SideBySide
+                    | Command::Sidebar
+                    | Command::Inspector
+                    | Command::Comments
+            )
+        {
+            return false;
+        }
         match c {
-            Command::Highlight => open && self.selection.is_some_and(|s| !s.is_empty()),
+            Command::Highlight => {
+                self.redaction.is_none() && open && self.selection.is_some_and(|s| !s.is_empty())
+            }
+            Command::Comment
+            | Command::Draw
+            | Command::InkSignature
+            | Command::Rectangle
+            | Command::Ellipse
+            | Command::TextBox => self.redaction.is_none() && open,
             Command::Fields => self.open.as_ref().is_some_and(|o| o.form.is_some()),
             Command::AutoOrient => self.open.as_ref().is_some_and(|o| o.orienting.is_none()),
             Command::SideBySide => open && !self.organize.grid,
-            Command::RedactCopy => open,
+            Command::EditPdfCanvas => self.can_edit_project() && !self.project_canvas_active(),
+            Command::EditPdfLayout => self.can_edit_project(),
+            Command::LayoutGuides => self.open.as_ref().is_some_and(|o| o.guides.is_some()),
+            Command::RedactCopy => self.redaction.is_none() && open,
             Command::PreviousTab | Command::NextTab => self.tabs.len() > 1,
             Command::ClearRecent => !self.recent.files.is_empty(),
             Command::ReopenClosedTab => !self.closed_tabs.is_empty(),
@@ -62,6 +96,7 @@ impl Viewer {
         let form = self.open.as_ref().and_then(|o| o.form.as_ref());
         let tool = self.annotate.tool;
         match c {
+            Command::LayoutGuides => self.open.as_ref().is_some_and(|o| o.show_guides),
             Command::Sidebar => self.settings.sidebar,
             Command::Comments => self.annotate.comments_open,
             Command::Inspector => self.inspector.open,
@@ -73,6 +108,9 @@ impl Viewer {
             Command::Organize => self.organize.grid,
             Command::Comment => tool == Tool::Note,
             Command::Draw => tool == Tool::Draw,
+            Command::Rectangle => tool == Tool::Box(super::annotate::BoxTool::Rectangle),
+            Command::Ellipse => tool == Tool::Box(super::annotate::BoxTool::Ellipse),
+            Command::TextBox => tool == Tool::Box(super::annotate::BoxTool::Text),
             Command::InkSignature => tool == Tool::Sign,
             Command::DetectFields => self.reviewing_fields(),
             Command::Profiles => self.profiles.open,
@@ -103,6 +141,14 @@ impl Viewer {
                 self.window = Some(Window::About);
             }
             Command::Quit => self.quit(),
+            Command::NewPdf => self.new_pdf_editor(),
+            Command::EditPdfLayout => self.show_pdf_layout(),
+            Command::EditPdfCanvas => self.start_pdf_canvas(),
+            Command::LayoutGuides => {
+                if let Some(open) = &mut self.open {
+                    open.show_guides = !open.show_guides;
+                }
+            }
             Command::Open => self.pick_file(),
             Command::OpenRecent(i) => {
                 if let Some(path) = self.recent.files.get(i).cloned() {
@@ -148,6 +194,9 @@ impl Viewer {
             Command::Highlight => self.highlight_selection(),
             Command::Comment => pick_tool(self, Tool::Note),
             Command::Draw => pick_tool(self, Tool::Draw),
+            Command::Rectangle => pick_tool(self, Tool::Box(super::annotate::BoxTool::Rectangle)),
+            Command::Ellipse => pick_tool(self, Tool::Box(super::annotate::BoxTool::Ellipse)),
+            Command::TextBox => pick_tool(self, Tool::Box(super::annotate::BoxTool::Text)),
             Command::InkSignature => pick_tool(self, Tool::Sign),
             Command::DetectFields => {
                 if self.reviewing_fields() {
@@ -246,18 +295,21 @@ impl Viewer {
         }
     }
 
-    pub(super) fn horizontal_menu(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn horizontal_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        chrome: crate::chrome::ToolbarChrome,
+    ) {
         let mut picked = None;
         egui::MenuBar::new().ui(ui, |ui| {
-            for def in MENUS {
-                ui.menu_button(def.title, |ui| {
-                    self.menu_entries(ui, def.entries, &mut picked)
-                });
-            }
-            ui.menu_button("Atelier", |ui| self.menu_entries(ui, APP, &mut picked));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                crate::chrome::window_buttons(ui);
-                crate::chrome::drag_space(ui);
+            ui.horizontal_wrapped(|ui| {
+                for def in MENUS {
+                    ui.menu_button(def.title, |ui| {
+                        self.menu_entries(ui, def.entries, &mut picked)
+                    });
+                }
+                ui.menu_button("Atelier", |ui| self.menu_entries(ui, APP, &mut picked));
+                chrome.drag_remaining(ui);
             });
         });
         if let Some(command) = picked {

@@ -1,8 +1,13 @@
 # Releases and GitHub updates
 
+## Preview release 1.3.0-beta.1
+
+The editable-document preview is tagged `v1.3.0-beta.1`.
+See the [preview notes](release-notes-1.3.0-beta.1.md) for changes.
+
 ## Stable release: 1.2.2
 
-The workspace builds Atelier **1.2.2** from the stable tag `v1.2.2`.
+The stable tag `v1.2.2` builds Atelier **1.2.2**.
 See the [1.2.2 release notes](release-notes-1.2.2.md) and
 [1.2.1 release notes](release-notes-1.2.1.md) for user-facing changes.
 

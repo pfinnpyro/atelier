@@ -123,12 +123,56 @@ The **Mark** menu:
   Settings provides a preview, named signature copies, selection, replacement and deletion,
   plus an option to offer certificate signing after placing ink.
 
+Use **Tools → Mark** to place a **Rectangle**, **Ellipse**, or **Text Box**.
+Click on the page, then set the position, size, and color. Select a box to
+show corner handles. Drag its body to move it or drag a corner to resize it.
+Right-click a box created in Atelier to change its text, color, or exact
+dimensions, including after saving and reopening the PDF.
+
 Right-click ink, including saved ink, to edit, redraw or remove it. The drawing
 bar provides a stroke eraser, erase-last-stroke and clear controls. Changes to colour
 and width apply when the drawing is committed. Ctrl/Cmd+Z undoes annotation
 additions, removals and comment edits (up to 100 operations). Marks are saved as standard Highlight, Text and Ink
 annotations (also Underline and StrikeOut), each with its own appearance, so
 other PDF apps show them too.
+
+## Creating a PDF
+
+Choose **File → New PDF** and start typing on the page. Atelier flows the
+text through columns and adds pages as you write. Click existing text to
+place the caret, or drag to select it. Use **Insert** to add paragraphs,
+headings, PNG/JPEG images, tables, and bar or line charts.
+
+**Layout** opens the paper, margin, column, typography, and baseline controls
+alongside the page. Layout changes reflow the document as you make them.
+**Guides** shows the non-printing margin, column, and baseline lines.
+Drag a block's grip to reorder or align it, or drag a side handle to change
+its width with snapping at the half-column and full-column guides. Use
+**Block** for alignment, width, and color, or double-click an image or chart
+to open its controls.
+
+**Save** writes the editable project into the PDF and leaves the editor open.
+**Done** applies the edits and returns to PDF viewing. After reopening the
+PDF, choose **Edit Document** to keep editing. Reflow preserves annotations
+on retained pages and stops if it would remove an annotated page or replace
+externally edited page content.
+
+Click a table cell and type a value or a formula such as `=A1*B1` or
+`=SUM(A1:A4)`. **Tab** moves across cells, **Enter** moves down, and
+**Esc** restores the value from before the current edit. You can paste
+a tab-separated range from a spreadsheet. The computed results appear
+in the PDF, and the formulas stay editable when you reopen the project.
+
+Drag across cells or Shift-click to select a range. Use Shift-arrow keys
+to extend the selection when the grid has focus. Copy and paste the range
+with the usual shortcuts or the table's context menu. Copies retain formulas
+as written, with empty fields for the covered portion of merged cells.
+
+Drag numbered row handles or lettered column handles to reorder them, or
+click **+** at a boundary to insert. Right-click a selection or open **⋯**
+on the table to merge it. **Split cell** restores covered cells or divides
+one cell side by side or top and bottom. Use the usual undo and redo
+shortcuts or the table menu to step through changes to the active table.
 
 ## Document security
 
@@ -225,7 +269,11 @@ Move to start/end, rotate and export work on the selected pages.
 Use **File → Secure Redaction…** to open the redaction toolbar on
 the main canvas. Drag an area, select text, click an image, or mark detected
 table cells while using the usual zoom, pan, and page navigation. Each
-selection becomes one or more marks.
+selection becomes one or more marks. **Find text…** searches all pages for a word,
+phrase, or regular expression. Review and select the matches before marking
+them. Pending marks stay with their tab until export or explicit discard. Right-click
+selected text to mark it directly. The image context menu can mark an image
+for redaction, copy its pixels, or save it as a PNG.
 
 **Preserve text and vectors** rebuilds supported image objects and inline
 images, embedded outline fonts including Identity-V vertical text, and

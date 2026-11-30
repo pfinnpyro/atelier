@@ -162,6 +162,22 @@ pub fn extract_graphics(doc: &Document, page: &Page) -> Result<PageGraphics> {
     Ok(interp.graphics.unwrap_or_default())
 }
 
+/// Decodes the topmost embedded image whose placement contains the point.
+/// Returns intrinsic image pixels, including the image's own alpha and masks.
+pub fn image_at(
+    doc: &Document,
+    page: &Page,
+    point: Point,
+) -> Result<Option<atelier_raster::RgbaImage>> {
+    let mut pixmap = Pixmap::filled(1, 1, Color::WHITE);
+    let content = page.contents(doc)?;
+    let mut interp = Interpreter::new(doc, &mut pixmap, Transform::IDENTITY);
+    interp.draw = false;
+    interp.image_point = Some(point);
+    interp.run(&content, &page.resources, 0);
+    Ok(interp.picked_image.map(|info| info.image.clone()))
+}
+
 #[derive(Clone)]
 struct TextState {
     char_spacing: f64,
@@ -353,6 +369,8 @@ struct Interpreter<'a> {
     text: Option<Vec<TextGlyph>>,
     /// Collected lines and boxes, when looking for tables and blanks.
     graphics: Option<PageGraphics>,
+    image_point: Option<Point>,
+    picked_image: Option<Arc<image::ImageInfo>>,
     /// The default space of the content stream being run: the page's, or a
     /// form's. Patterns are placed relative to it.
     base_ctm: Transform,
@@ -395,6 +413,8 @@ impl<'a> Interpreter<'a> {
             draw: true,
             text: None,
             graphics: None,
+            image_point: None,
+            picked_image: None,
             base_ctm: ctm,
             pattern_depth: 0,
             soft_masks: HashMap::new(),
@@ -1469,10 +1489,22 @@ impl<'a> Interpreter<'a> {
             .unwrap_or(Color::BLACK)
     }
 
+    fn picking_image_here(&mut self) -> bool {
+        let hit = self
+            .image_point
+            .and_then(|point| self.gs.ctm.invert().map(|inverse| inverse.apply(point)))
+            .is_some_and(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y));
+        if hit {
+            self.picked_image = None;
+        }
+        hit
+    }
+
     fn image_xobject(&mut self, stream: &Stream, r: Option<ObjRef>, resources: &Dict) {
         self.record_image();
         // An image outside this tile is not even decoded.
-        if !self.draw || self.image_hidden() {
+        let picking = self.picking_image_here();
+        if !picking && (!self.draw || self.image_hidden()) {
             return;
         }
         let doc = self.doc;
@@ -1513,14 +1545,17 @@ impl<'a> Interpreter<'a> {
         for w in warnings {
             self.warn(w);
         }
-        if let Some(info) = info {
+        if picking {
+            self.picked_image = info;
+        } else if let Some(info) = info {
             self.draw_image_info(&stream.dict, &info, resources);
         }
     }
 
     fn inline_image(&mut self, dict: &Dict, data: &[u8], resources: &Dict) {
         self.record_image();
-        if !self.draw || self.image_hidden() {
+        let picking = self.picking_image_here();
+        if !picking && (!self.draw || self.image_hidden()) {
             return;
         }
         // Expand the abbreviated filter keys so the normal decoder applies.
@@ -1543,7 +1578,7 @@ impl<'a> Interpreter<'a> {
             }
         };
         let filter = decoded.image_filter.as_ref();
-        self.draw_decoded_image(dict, &decoded.data, filter, resources);
+        self.draw_decoded_image(dict, &decoded.data, filter, resources, picking);
     }
 
     fn draw_decoded_image(
@@ -1552,6 +1587,7 @@ impl<'a> Interpreter<'a> {
         data: &[u8],
         filter: Option<&(atelier_syntax::ImageFilter, Dict)>,
         resources: &Dict,
+        picking: bool,
     ) {
         let fill = self.image_fill();
         let mut warnings = Vec::new();
@@ -1561,7 +1597,9 @@ impl<'a> Interpreter<'a> {
         for w in warnings {
             self.warn(w);
         }
-        if let Some(info) = info {
+        if picking {
+            self.picked_image = info.map(Arc::new);
+        } else if let Some(info) = info {
             self.draw_image_info(dict, &info, resources);
         }
     }

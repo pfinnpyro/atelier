@@ -22,8 +22,21 @@ pub(super) struct Parked {
     selection: Option<Selection>,
     sidebar: SidebarState,
     notice: Option<String>,
+    redaction: Option<super::redact::Redaction>,
     /// Auto-orient was running (quietly, turning pages) and starts again.
     rerun: Option<(bool, bool)>,
+}
+
+impl Parked {
+    fn has_redaction_marks(&self) -> bool {
+        self.redaction
+            .as_ref()
+            .is_some_and(super::redact::Redaction::has_marks)
+    }
+
+    fn has_unsaved(&self) -> bool {
+        self.has_redaction_marks() || self.open.has_unsaved_changes()
+    }
 }
 
 pub(super) struct ClosedTab {
@@ -38,13 +51,23 @@ impl Viewer {
     /// editors and OCR layers not yet handed to the saved document.
     pub(super) fn update_has_unsaved_work(&self) -> bool {
         let pending = |open: &Open| {
-            open.session.is_dirty()
+            open.new_pdf
+                || open
+                    .canvas
+                    .as_ref()
+                    .is_some_and(super::creator::Canvas::dirty)
+                || open.session.is_dirty()
                 || open.layers_pending
                 || open.form.as_ref().is_some_and(|form| form.is_editing())
         };
         self.is_dirty()
+            || self.has_redaction_marks()
             || self.open.as_ref().is_some_and(pending)
-            || self.tabs.iter().flatten().any(|tab| pending(&tab.open))
+            || self
+                .tabs
+                .iter()
+                .flatten()
+                .any(|tab| pending(&tab.open) || tab.has_redaction_marks())
             || self
                 .windows
                 .iter()
@@ -84,6 +107,11 @@ impl Viewer {
         self.finish_editing(true);
         self.commit_ink();
         let mut open = self.open.take()?;
+        // An incoming file can switch tabs while a prompt is still open.
+        // Cancel the prompt so its buttons cannot act on a different draft.
+        if self.confirm.take().is_some() {
+            self.quit = false;
+        }
         // What a detection run finds while the file is parked is dropped,
         // so it would never be seen to end.
         if let Some(s) = &mut open.suggest {
@@ -116,6 +144,10 @@ impl Viewer {
             selection: self.selection.take(),
             sidebar: self.sidebar.take_state(),
             notice: self.notice.take(),
+            redaction: self.redaction.take().map(|mut draft| {
+                draft.park();
+                draft
+            }),
             rerun,
         })
     }
@@ -144,8 +176,13 @@ impl Viewer {
         self.notice = p.notice;
         self.error = None;
         self.after_switch();
+        self.redaction = p.redaction;
         if !self.search.query.is_empty() && !self.search.done {
-            self.start_search(self.search.query.clone());
+            let redaction_search = self.search.redaction_matches.is_some();
+            self.start_search_with_pattern(self.search.query.clone(), self.search.pattern.clone());
+            if redaction_search {
+                self.search.redaction_matches = Some(Vec::new());
+            }
         }
         if let Some((quiet, turn)) = p.rerun {
             self.start_run(quiet, turn);
@@ -218,8 +255,8 @@ impl Viewer {
     /// Closes tab `i`, first asking about unsaved changes.
     pub(super) fn request_close_tab(&mut self, i: usize) {
         let dirty = match self.tabs.get(i) {
-            Some(Some(p)) => p.open.has_unsaved_changes(),
-            Some(None) => self.is_dirty(),
+            Some(Some(p)) => p.has_unsaved(),
+            Some(None) => self.is_dirty() || self.has_redaction_marks(),
             None => return,
         };
         if dirty {
@@ -307,13 +344,13 @@ impl Viewer {
     /// For closing the window: brings forward a tab with unsaved changes
     /// and returns true, or returns false when there is none.
     pub(super) fn show_unsaved_tab(&mut self) -> bool {
-        if self.is_dirty() {
+        if self.is_dirty() || self.has_redaction_marks() {
             return true;
         }
         let dirty = self
             .tabs
             .iter()
-            .position(|t| t.as_ref().is_some_and(|p| p.open.has_unsaved_changes()));
+            .position(|t| t.as_ref().is_some_and(Parked::has_unsaved));
         match dirty {
             Some(i) => {
                 self.switch_to(i);
@@ -432,12 +469,8 @@ impl Viewer {
 
     /// Whether any tab has changes not saved.
     pub(super) fn has_unsaved(&self) -> bool {
-        self.is_dirty()
-            || self
-                .tabs
-                .iter()
-                .flatten()
-                .any(|t| t.open.has_unsaved_changes())
+        (self.is_dirty() || self.has_redaction_marks())
+            || self.tabs.iter().flatten().any(Parked::has_unsaved)
     }
 
     /// Lets go of every file in this window, changes and all.
@@ -498,7 +531,11 @@ impl Viewer {
                                     None => continue,
                                 },
                             };
-                            let mark = if open.has_unsaved_changes() {
+                            let pending_redaction = tab.as_ref().map_or_else(
+                                || self.has_redaction_marks(),
+                                Parked::has_redaction_marks,
+                            );
+                            let mark = if open.has_unsaved_changes() || pending_redaction {
                                 "• "
                             } else {
                                 ""
@@ -507,10 +544,13 @@ impl Viewer {
                             if name.chars().count() > 32 {
                                 name = name.chars().take(30).collect::<String>() + "…";
                             }
-                            let hover = open
+                            let mut hover = open
                                 .path
                                 .as_ref()
                                 .map_or(open.name.clone(), |p| p.display().to_string());
+                            if pending_redaction {
+                                hover.push_str("\nPending redactions");
+                            }
                             let (tab, close_button) =
                                 super::controls::document_tab(ui, i, &name, front, &close_tip);
                             places.push((i, tab.rect.union(close_button.rect)));

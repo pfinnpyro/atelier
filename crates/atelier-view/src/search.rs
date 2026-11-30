@@ -7,6 +7,45 @@ pub struct SearchMatch {
     pub glyphs: std::ops::Range<usize>,
 }
 
+/// A case-insensitive regular expression compiled once for a document search.
+#[derive(Clone)]
+pub struct SearchPattern(regex::Regex);
+
+impl SearchPattern {
+    pub fn new(pattern: &str) -> Result<Self, String> {
+        regex::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .size_limit(1 << 20)
+            .build()
+            .map(Self)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn find_in_page(&self, text: &PageText, page: usize) -> Vec<SearchMatch> {
+        let (plain, map) = text.plain_text_range(0, text.glyphs.len());
+        let bytes: Vec<_> = plain
+            .char_indices()
+            .map(|(offset, _)| offset)
+            .chain(std::iter::once(plain.len()))
+            .collect();
+        self.0
+            .find_iter(&plain)
+            .filter(|hit| !hit.is_empty())
+            .filter_map(|hit| {
+                let start = bytes.binary_search(&hit.start()).ok()?;
+                let end = bytes.binary_search(&hit.end()).ok()?;
+                let glyphs = &map[start..end];
+                let first = *glyphs.iter().flatten().min()?;
+                let last = *glyphs.iter().flatten().max()?;
+                Some(SearchMatch {
+                    page,
+                    glyphs: first..last + 1,
+                })
+            })
+            .collect()
+    }
+}
+
 /// Folds case and treats any run of whitespace as one space.
 fn fold(s: &str) -> Vec<char> {
     let mut out = Vec::new();
@@ -87,6 +126,26 @@ mod tests {
             }
         }
         PageText { glyphs }
+    }
+
+    #[test]
+    fn patterns_map_unicode_and_line_breaks_back_to_glyphs() {
+        let text = line(&[("Réf 12", 100.0), ("AB", 80.0)]);
+        let pattern = SearchPattern::new(r"réf \d+\s+ab").unwrap();
+        assert_eq!(
+            pattern.find_in_page(&text, 3),
+            [SearchMatch {
+                page: 3,
+                glyphs: 0..8
+            }]
+        );
+        assert!(
+            SearchPattern::new(r"^")
+                .unwrap()
+                .find_in_page(&text, 3)
+                .is_empty()
+        );
+        assert!(SearchPattern::new("[").is_err());
     }
 
     #[test]

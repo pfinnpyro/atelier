@@ -2,7 +2,9 @@
 //! the native traffic lights at its start; Linux retains the compositor's
 //! decoration behavior. Windows has a client-drawn titlebar with native
 //! viewport commands. ATELIER_NATIVE_TITLEBAR opts out everywhere.
-use eframe::egui::{self, CursorIcon, ResizeDirection, Sense, Vec2, ViewportCommand};
+use eframe::egui::{
+    self, Align, CursorIcon, Layout, ResizeDirection, Sense, Vec2, ViewportCommand,
+};
 
 fn native_titlebar() -> bool {
     std::env::var_os("ATELIER_NATIVE_TITLEBAR").is_some()
@@ -47,20 +49,59 @@ pub fn viewport(builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
     }
 }
 
-/// Where the toolbar starts, past the traffic lights. They are hidden in
-/// full screen, so nothing is kept for them there.
-pub fn traffic_light_space(ui: &mut egui::Ui, width: f32) {
-    if !integrated_mac() || ui.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
-        return;
-    }
-    let height = ui.spacing().interact_size.y;
-    drag_area(ui, Vec2::new(width - ui.spacing().item_spacing.x, height));
+#[derive(Clone, Copy, Debug)]
+pub enum ToolbarChrome {
+    Native,
+    Windows,
+    Mac { traffic_light_width: f32 },
 }
 
-pub fn window_buttons(ui: &mut egui::Ui) {
-    if !custom_windows() {
-        return;
+impl ToolbarChrome {
+    /// The content can defer document actions when the title row is compact.
+    pub fn show<R>(self, ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui, bool) -> R) -> R {
+        let height = ui.spacing().interact_size.y;
+        let left = |ui: &mut egui::Ui, compact| {
+            if let Self::Mac {
+                traffic_light_width,
+            } = self
+                && !ui.input(|i| i.viewport().fullscreen.unwrap_or(false))
+            {
+                let width = (traffic_light_width - ui.spacing().item_spacing.x).max(0.0);
+                drag_area(ui, Vec2::new(width, height));
+            }
+            let result = contents(ui, compact);
+            self.drag_remaining(ui);
+            result
+        };
+        if matches!(self, Self::Windows) {
+            // Allocate the non-wrapping buttons first so the toolbar never
+            // competes with them for the right edge of the first row.
+            let size = Vec2::new(ui.available_width(), height);
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Min), |ui| {
+                window_buttons(ui);
+                drag_area(ui, Vec2::new(16.0, height));
+                let size = ui.available_size_before_wrap();
+                // Give the document controls the full width on compact windows.
+                let compact = size.x < 300.0;
+                let layout = Layout::left_to_right(Align::Center).with_main_wrap(true);
+                ui.allocate_ui_with_layout(size, layout, |ui| left(ui, compact))
+                    .inner
+            })
+            .inner
+        } else {
+            ui.horizontal_wrapped(|ui| left(ui, false)).inner
+        }
     }
+
+    pub fn drag_remaining(self, ui: &mut egui::Ui) {
+        let width = ui.available_size_before_wrap().x;
+        if !matches!(self, Self::Native) && width > 0.0 {
+            drag_area(ui, Vec2::new(width, ui.spacing().interact_size.y));
+        }
+    }
+}
+
+fn window_buttons(ui: &mut egui::Ui) {
     if crate::icons::button(ui, crate::icons::Icon::Close, "Close window")
         .on_hover_text("Close window")
         .clicked()
@@ -89,13 +130,6 @@ pub fn window_buttons(ui: &mut egui::Ui) {
     {
         ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
     }
-}
-
-pub fn drag_space(ui: &mut egui::Ui) {
-    if !custom_windows() && !integrated_mac() {
-        return;
-    }
-    drag_area(ui, Vec2::new(ui.available_width().max(0.0), 28.0));
 }
 
 /// Space that moves the window when dragged and zooms it when double

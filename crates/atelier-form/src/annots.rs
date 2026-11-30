@@ -18,6 +18,14 @@ pub struct Review {
     pub state: Option<String>,
 }
 
+/// The appearance and content of an editable annotation box.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoxContent {
+    Rectangle,
+    Ellipse,
+    Text(String),
+}
+
 /// What an annotation marks.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Markup {
@@ -35,6 +43,11 @@ pub enum Markup {
     Comment {
         quads: Vec<[Point; 4]>,
         review: Review,
+    },
+    /// A rectangle, ellipse, or text box in PDF page coordinates.
+    Box {
+        bounds: [f64; 4],
+        content: BoxContent,
     },
     /// Freehand lines, `width` points wide.
     Ink {
@@ -92,6 +105,7 @@ impl NewAnnot {
             | Markup::Comment { quads, .. }
             | Markup::TextLine { quads, .. } => grow(&mut quads.iter().flatten().copied(), 0.0),
             Markup::Note { at, .. } => [at.x, at.y - NOTE_SIZE, at.x + NOTE_SIZE, at.y],
+            Markup::Box { bounds, .. } => *bounds,
             Markup::Ink { strokes, width } => {
                 grow(&mut strokes.iter().flatten().copied(), width / 2.0 + 1.0)
             }
@@ -187,8 +201,29 @@ pub(crate) fn write_review(dict: &mut Dict, review: &Review) {
     }
 }
 
+/// Whether the standard PDF text box can show all of the supplied text.
+pub fn box_text_fits(doc: &atelier_syntax::Document, text: &str, width: f64, height: f64) -> bool {
+    if text.trim().is_empty() || width <= 8.0 || height < 18.0 {
+        return false;
+    }
+    let chosen = crate::appearance::fallback_font(doc);
+    let font = &chosen.font;
+    let lines = box_lines(font, text, width);
+    18.0 + 15.0 * lines.len().saturating_sub(1) as f64 <= height
+        && lines.iter().all(|line| {
+            font.encode(line)
+                .is_some_and(|bytes| font.width(&bytes) * 12.0 <= width - 8.0)
+        })
+}
+
+fn box_lines(font: &atelier_render::TextFont, text: &str, width: f64) -> Vec<String> {
+    atelier_render::wrap_measured(text, (width - 8.0).max(1.0), |line| {
+        font.width(&crate::appearance::encode_lossy(font, line).0) * 12.0
+    })
+}
+
 /// The drawing of an annotation, in user space.
-fn appearance(a: &NewAnnot) -> (Vec<u8>, Dict) {
+fn appearance(doc: &atelier_syntax::Document, a: &NewAnnot) -> (Vec<u8>, Dict) {
     let [r, g, b] = a.color.map(num);
     let mut resources = Dict::new();
     let mut ops = String::new();
@@ -253,6 +288,64 @@ fn appearance(a: &NewAnnot) -> (Vec<u8>, Dict) {
                 ));
             }
         }
+        Markup::Box {
+            bounds: [x0, y0, x1, y1],
+            content,
+        } => {
+            let (w, h) = (x1 - x0, y1 - y0);
+            use std::fmt::Write as _;
+            let _ = writeln!(ops, "q 1 0 0 1 {} {} cm", num(*x0), num(*y0));
+            match content {
+                BoxContent::Rectangle => {
+                    let _ = writeln!(
+                        ops,
+                        "{r} {g} {b} RG 1.5 w 0.75 0.75 {} {} re S",
+                        num((w - 1.5).max(0.0)),
+                        num((h - 1.5).max(0.0))
+                    );
+                }
+                BoxContent::Ellipse => {
+                    let (cx, cy) = (w / 2.0, h / 2.0);
+                    let (rx, ry) = ((cx - 0.75).max(0.0), (cy - 0.75).max(0.0));
+                    let k = 0.552_284_749_8;
+                    let _ = writeln!(ops, "{r} {g} {b} RG 1.5 w {} {} m", num(cx + rx), num(cy));
+                    for [x, y, a, b, c, d] in [
+                        [cx + rx, cy + k * ry, cx + k * rx, cy + ry, cx, cy + ry],
+                        [cx - k * rx, cy + ry, cx - rx, cy + k * ry, cx - rx, cy],
+                        [cx - rx, cy - k * ry, cx - k * rx, cy - ry, cx, cy - ry],
+                        [cx + k * rx, cy - ry, cx + rx, cy - k * ry, cx + rx, cy],
+                    ] {
+                        let [x, y, a, b, c0, d] = [x, y, a, b, c, d].map(num);
+                        let _ = writeln!(ops, "{x} {y} {a} {b} {c0} {d} c");
+                    }
+                    ops.push_str("h S\n");
+                }
+                BoxContent::Text(text) => {
+                    let chosen = crate::appearance::fallback_font(doc);
+                    let font = &chosen.font;
+                    let lines = box_lines(font, text, w);
+                    let _ = writeln!(
+                        ops,
+                        "0 0 {} {} re W n {r} {g} {b} rg BT /AtelierHelv 12 Tf 15 TL 4 {} Td",
+                        num(w),
+                        num(h),
+                        num(h - 14.0)
+                    );
+                    for line in lines {
+                        ops.push('<');
+                        for byte in crate::appearance::encode_lossy(font, &line).0 {
+                            let _ = write!(ops, "{byte:02X}");
+                        }
+                        ops.push_str("> Tj T*\n");
+                    }
+                    ops.push_str("ET\n");
+                    let mut fonts = Dict::new();
+                    fonts.insert("AtelierHelv", chosen.object);
+                    resources.insert("Font", Object::Dict(fonts));
+                }
+            }
+            ops.push_str("Q\n");
+        }
         Markup::Ink { strokes, width } => {
             ops.push_str(&format!("{r} {g} {b} RG {} w 1 J 1 j\n", num(*width)));
             for s in strokes {
@@ -275,7 +368,7 @@ fn appearance(a: &NewAnnot) -> (Vec<u8>, Dict) {
 /// Writes an annotation onto a page and returns it.
 pub(crate) fn add(update: &mut Update, page: ObjRef, a: &NewAnnot, n: usize) -> Result<ObjRef> {
     let rect = a.rect();
-    let (content, resources) = appearance(a);
+    let (content, resources) = appearance(update.document(), a);
     let mut ap = Dict::new();
     ap.insert("Type", name("XObject"));
     ap.insert("Subtype", name("Form"));
@@ -342,6 +435,29 @@ pub(crate) fn add(update: &mut Update, page: ObjRef, a: &NewAnnot, n: usize) -> 
             d.insert("Open", Object::Bool(false));
             // NoZoom and NoRotate, as sticky notes are.
             d.insert("F", Object::Integer(4 | 8 | 16));
+        }
+        Markup::Box { content, .. } => {
+            let subtype = match content {
+                BoxContent::Rectangle => "Square",
+                BoxContent::Ellipse => "Circle",
+                BoxContent::Text(text) => {
+                    d.insert("Contents", Object::String(PdfString::from_text(text)));
+                    let [r, g, b] = a.color.map(num);
+                    d.insert(
+                        "DA",
+                        Object::String(PdfString::from_text(&format!(
+                            "/AtelierHelv 12 Tf {r} {g} {b} rg"
+                        ))),
+                    );
+                    "FreeText"
+                }
+            };
+            d.insert("Subtype", name(subtype));
+            if !matches!(content, BoxContent::Text(_)) {
+                let mut border = Dict::new();
+                border.insert("W", Object::Real(1.5));
+                d.insert("BS", Object::Dict(border));
+            }
         }
         Markup::Ink { strokes, width } => {
             d.insert("Subtype", name("Ink"));

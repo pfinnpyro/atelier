@@ -13,6 +13,9 @@ use eframe::egui::{self, Color32, CursorIcon, Key, Modifiers, Pos2, Sense, Shape
 use super::Viewer;
 use crate::settings::Settings;
 
+mod boxes;
+pub(super) use boxes::BoxTool;
+
 /// What a click or drag on the page does.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub(super) enum Tool {
@@ -23,22 +26,23 @@ pub(super) enum Tool {
     Note,
     /// Drags draw freehand lines.
     Draw,
+    Box(BoxTool),
     /// A click places the saved signature.
     Sign,
 }
 
 /// Colours to pick from, by tool.
-const HIGHLIGHTS: [[f64; 3]; 4] = [
-    [1.0, 0.92, 0.23],
-    [0.55, 0.93, 0.45],
-    [1.0, 0.6, 0.8],
-    [0.5, 0.8, 1.0],
+const HIGHLIGHTS: [(&str, [f64; 3]); 4] = [
+    ("Yellow highlight", [1.0, 0.92, 0.23]),
+    ("Green highlight", [0.55, 0.93, 0.45]),
+    ("Pink highlight", [1.0, 0.6, 0.8]),
+    ("Blue highlight", [0.5, 0.8, 1.0]),
 ];
-const INKS: [[f64; 3]; 4] = [
-    [0.05, 0.12, 0.45],
-    [0.0, 0.0, 0.0],
-    [0.8, 0.1, 0.1],
-    [0.0, 0.45, 0.2],
+const INKS: [(&str, [f64; 3]); 4] = [
+    ("Blue ink", [0.05, 0.12, 0.45]),
+    ("Black ink", [0.0, 0.0, 0.0]),
+    ("Red ink", [0.8, 0.1, 0.1]),
+    ("Green ink", [0.0, 0.45, 0.2]),
 ];
 const NOTE_COLOR: [f64; 3] = [1.0, 0.82, 0.25];
 /// A placed signature's width, in points.
@@ -116,6 +120,9 @@ pub(super) struct Annotate {
     comments_generation: Option<u64>,
     reveal_comment: bool,
     pub pad: Option<Pad>,
+    box_editor: Option<boxes::BoxEditor>,
+    selected_box: Option<boxes::BoxEditor>,
+    box_drag: Option<boxes::BoxDrag>,
     /// The saved signature: strokes in a box 1 wide, y down.
     signature: Option<Vec<Vec<Point>>>,
 }
@@ -124,8 +131,8 @@ impl Default for Annotate {
     fn default() -> Self {
         Self {
             tool: Tool::Select,
-            highlight: HIGHLIGHTS[0],
-            ink: INKS[0],
+            highlight: HIGHLIGHTS[0].1,
+            ink: INKS[0].1,
             width: 1.5,
             erasing: false,
             signature_name: String::new(),
@@ -140,6 +147,9 @@ impl Default for Annotate {
             comments_generation: None,
             reveal_comment: false,
             pad: None,
+            box_editor: None,
+            selected_box: None,
+            box_drag: None,
             signature: load_signature(),
         }
     }
@@ -183,6 +193,9 @@ impl Annotate {
     /// Drops work in progress, as when another file comes forward.
     pub fn reset(&mut self) {
         self.tool = Tool::Select;
+        self.box_editor = None;
+        self.selected_box = None;
+        self.box_drag = None;
         self.strokes.clear();
         self.strokes_page = None;
         self.drawing = None;
@@ -696,6 +709,8 @@ impl Viewer {
                         | b"StrikeOut"
                         | b"Squiggly"
                         | b"FreeText"
+                        | b"Square"
+                        | b"Circle"
                 ) {
                     return None;
                 }
@@ -763,7 +778,7 @@ impl Viewer {
                     a.get(2)?.as_f64()?,
                 ])
             })
-            .unwrap_or(INKS[0]);
+            .unwrap_or(INKS[0].1);
         let width = o
             .doc
             .get_key(&d, b"BS")
@@ -1072,6 +1087,15 @@ impl Viewer {
                 }
                 true
             }
+            Tool::Box(kind) => {
+                if let Some((page, point)) = user {
+                    ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                    if response.clicked() {
+                        self.place_annotation_box(page, point, kind);
+                    }
+                }
+                true
+            }
             Tool::Draw => {
                 if user.is_some() {
                     ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -1267,6 +1291,12 @@ impl Viewer {
         if ctx.text_edit_focused() {
             return;
         }
+        if self.redaction.is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+                self.undo_redaction_mark();
+            }
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z)) {
             self.redo_revision();
         } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
@@ -1293,11 +1323,14 @@ impl Viewer {
         let mut done = false;
         let mut redo_signature = false;
         egui::Panel::bottom("tool").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            super::controls::wrapped_tool_row(ui, |ui| {
                 let a = &mut self.annotate;
                 match tool {
                     Tool::Note => {
                         ui.label("Comment: click where it goes.");
+                    }
+                    Tool::Box(kind) => {
+                        ui.label(kind.placement_help());
                     }
                     Tool::Draw => {
                         ui.selectable_value(&mut a.erasing, false, "Draw");
@@ -1316,11 +1349,7 @@ impl Viewer {
                             a.drawing = None;
                         }
                         swatches(ui, &INKS, &mut a.ink);
-                        ui.add(
-                            egui::Slider::new(&mut a.width, 0.5..=8.0)
-                                .text("pt")
-                                .max_decimals(1),
-                        );
+                        stroke_width(ui, &mut a.width);
                     }
                     Tool::Sign => {
                         ui.label("Sign: click where your signature goes.");
@@ -1329,13 +1358,12 @@ impl Viewer {
                     }
                     Tool::Select => {}
                 }
-                ui.separator();
-                let label = if tool == Tool::Draw {
-                    "Done (Enter)"
+                let shortcut = if tool == Tool::Draw {
+                    "Finish drawing (Enter)"
                 } else {
-                    "Done (Esc)"
+                    "Return to text selection (Esc)"
                 };
-                done = ui.button(label).clicked();
+                done = ui.button("Done").on_hover_text(shortcut).clicked();
             });
         });
         if redo_signature {
@@ -1863,23 +1891,55 @@ impl Viewer {
     }
 }
 
-/// A row of colour buttons.
-fn swatches(ui: &mut egui::Ui, colours: &[[f64; 3]], current: &mut [f64; 3]) {
-    for c in colours {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-        ui.painter().rect_filled(rect.shrink(1.0), 3.0, color32(*c));
-        if *c == *current {
-            ui.painter().rect_stroke(
-                rect,
-                3.0,
-                Stroke::new(2.0, ui.visuals().strong_text_color()),
-                egui::StrokeKind::Inside,
-            );
-        }
-        if resp.clicked() {
-            *current = *c;
-        }
-    }
+fn stroke_width(ui: &mut egui::Ui, width: &mut f64) {
+    ui.add(
+        egui::DragValue::new(width)
+            .range(0.5..=8.0)
+            .speed(0.1)
+            .max_decimals(1)
+            .prefix("Width ")
+            .suffix(" pt"),
+    )
+    .on_hover_text("Drag to adjust the stroke width, or click to type a value");
+}
+
+/// Keep the palette together when the toolbar wraps.
+fn swatches(ui: &mut egui::Ui, colours: &[(&str, [f64; 3])], current: &mut [f64; 3]) {
+    const SIZE: f32 = 22.0;
+    const GAP: f32 = 6.0;
+    let width = colours.len() as f32 * SIZE + colours.len().saturating_sub(1) as f32 * GAP;
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, ui.spacing().interact_size.y),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for (label, c) in colours {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::click());
+                let selected = c == current;
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        selected,
+                        *label,
+                    )
+                });
+                let resp = resp.on_hover_text(*label);
+                ui.painter().rect_filled(rect.shrink(1.0), 3.0, color32(*c));
+                if selected || resp.has_focus() {
+                    ui.painter().rect_stroke(
+                        rect,
+                        3.0,
+                        Stroke::new(2.0, ui.visuals().strong_text_color()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if resp.clicked() {
+                    *current = *c;
+                }
+            }
+        },
+    );
 }
 
 #[cfg(test)]

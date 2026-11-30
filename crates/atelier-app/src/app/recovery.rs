@@ -445,7 +445,8 @@ impl Viewer {
                     .and_then(super::form::FormView::draft_value),
                 ink: (index == 0).then(|| self.annotate.draft_ink()).flatten(),
             };
-            if open.session.is_dirty()
+            if open.new_pdf
+                || open.session.is_dirty()
                 || open.recovery.restored()
                 || pending != PendingEdits::default()
             {

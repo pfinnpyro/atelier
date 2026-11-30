@@ -300,6 +300,7 @@ impl Pool {
         doc: Arc<Document>,
         generation: u64,
         query: String,
+        pattern: Option<atelier_view::SearchPattern>,
         ocr: OcrTexts,
         wake: impl Fn() + Send + 'static,
     ) -> u64 {
@@ -327,7 +328,8 @@ impl Pool {
             thread::scope(|s| {
                 for _ in 0..threads {
                     let found_tx = found_tx.clone();
-                    let (next, current, doc, ocr, query) = (&next, &current, &doc, &ocr, &query);
+                    let (next, current, doc, ocr, query, pattern) =
+                        (&next, &current, &doc, &ocr, &query, &pattern);
                     s.spawn(move || {
                         while current.load(Ordering::SeqCst) == id {
                             let i = next.fetch_add(1, Ordering::SeqCst);
@@ -335,7 +337,12 @@ impl Pool {
                             // A page that panics the reader has no hits.
                             let read = std::panic::AssertUnwindSafe(|| {
                                 let text = page_text(doc, i, page, ocr);
-                                let hits: Vec<_> = find_in_page(&text, i, query)
+                                let hits: Vec<_> = pattern
+                                    .as_ref()
+                                    .map_or_else(
+                                        || find_in_page(&text, i, query),
+                                        |pattern| pattern.find_in_page(&text, i),
+                                    )
                                     .into_iter()
                                     .map(|m| m.glyphs)
                                     .collect();
