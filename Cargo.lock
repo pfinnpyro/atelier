@@ -384,6 +384,7 @@ name = "atelier-app"
 version = "1.2.2"
 dependencies = [
  "arboard",
+ "atelier-convert",
  "atelier-crypto",
  "atelier-filters",
  "atelier-form",
@@ -413,6 +414,7 @@ dependencies = [
 name = "atelier-cli"
 version = "1.2.2"
 dependencies = [
+ "atelier-convert",
  "atelier-filters",
  "atelier-form",
  "atelier-ocr",
@@ -424,6 +426,10 @@ dependencies = [
 
 [[package]]
 name = "atelier-color"
+version = "1.2.2"
+
+[[package]]
+name = "atelier-convert"
 version = "1.2.2"
 
 [[package]]

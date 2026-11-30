@@ -17,6 +17,7 @@ path = "src/main.rs"
 fips = ["atelier-pgp/fips"]
 
 [dependencies]
+atelier-convert.workspace = true
 atelier-filters.workspace = true
 atelier-form.workspace = true
 atelier-ocr.workspace = true

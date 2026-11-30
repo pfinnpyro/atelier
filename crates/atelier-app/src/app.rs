@@ -25,6 +25,7 @@ mod annotate;
 mod colors;
 mod commands;
 mod controls;
+mod convert;
 mod detect;
 mod form;
 mod identity;
@@ -273,6 +274,8 @@ pub struct Viewer {
     recent: crate::recent::Recent,
     annotate: annotate::Annotate,
     security: security::SecurityUi,
+    /// Word files being turned into PDFs.
+    converting: Option<convert::Running>,
     /// The memory limits in force.
     budgets: crate::memory::Budgets,
     /// Files being read, and how many.
@@ -468,6 +471,7 @@ impl Viewer {
             recent: crate::recent::Recent::load(),
             annotate: annotate::Annotate::default(),
             security: security::SecurityUi::default(),
+            converting: None,
             protect: protect::ProtectUi::default(),
             #[cfg(target_os = "macos")]
             mac: mac::Mac::default(),
@@ -2821,6 +2825,7 @@ impl Viewer {
         self.recovery_window(&ctx);
         self.checkpoint_recovery(&ctx);
         self.poll_signatures(&ctx);
+        self.poll_convert(&ctx);
         self.security_window(&ctx);
     }
 }

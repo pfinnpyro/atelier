@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 atelier-color = { path = "crates/atelier-color" }
 atelier-crypto = { path = "crates/atelier-crypto" }
+atelier-convert = { path = "crates/atelier-convert" }
 atelier-filters = { path = "crates/atelier-filters" }
 atelier-font = { path = "crates/atelier-font" }
 atelier-form = { path = "crates/atelier-form" }

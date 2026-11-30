@@ -52,6 +52,7 @@ cmap-resources (BSD-3-Clause; see
 | `atelier-view` | Viewer logic without a window: page layout, the tile grid and cache, text selection and search |
 | `atelier-script` | The form-script sandbox: a JavaScript engine (Boa) with only the form's values and Acrobat's form helpers, run in a helper process |
 | `atelier-app` | The viewer window (`atelier-viewer`), built on eframe (winit, wgpu and egui) |
+| `atelier-convert` | Turns Word documents into PDFs by running LibreOffice headless, with macros switched off |
 | `atelier-cli` | The `atelier` command for inspecting and rendering files |
 
 Damaged files are read the way other viewers read them: a wrong `/Length`, wrong
@@ -209,6 +210,26 @@ so. It is built only from published standards, so anyone can implement it.
 The same is available from the command line: `atelier keygen`, `atelier protect` and
 `atelier unprotect`, and every other command opens a protected file given `--key` or
 `--passphrase`. A key made by `keygen` is written unlocked; keep the file safe.
+
+## Converting Word files to PDF
+
+Atelier has no Word layout engine of its own, so it hands Word files to
+[LibreOffice](https://www.libreoffice.org/download/) (free), which must be
+installed. Atelier finds it on the `PATH` or where its installers put it; set
+`ATELIER_SOFFICE` to the `soffice` program for an install elsewhere. Each run
+uses a private LibreOffice profile with macros switched off, so it never runs a
+document's macros and does not disturb a LibreOffice you have open.
+
+- **Command line.** `atelier convert <file or folder>... [-o <folder>]
+  [--recursive] [--overwrite]` converts `.docx`, `.doc`, `.docm`, `.dotx`,
+  `.rtf` and `.odt` files. A folder converts the Word files in it. The PDFs go
+  beside the originals, or into `-o`, and existing PDFs are kept unless
+  `--overwrite`.
+- **In the app.** *File > Convert Word to PDF* picks Word files or a folder of
+  them, and opens the PDFs made.
+- **Explorer.** The Windows installer can add *Convert to PDF with Atelier* to
+  the right-click menu of Word files, and *Convert Word files to PDF with
+  Atelier* to folders. On Windows 11 they are under *Show more options*.
 
 ## Organizing pages
 
