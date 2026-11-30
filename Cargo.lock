@@ -462,6 +462,7 @@ dependencies = [
  "atelier-raster",
  "atelier-render",
  "atelier-syntax",
+ "atelier-view",
 ]
 
 [[package]]

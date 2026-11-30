@@ -384,6 +384,7 @@ impl Viewer {
         if self.organize.grid {
             self.toggle_page_grid();
         }
+        self.scan_cleanup = None;
         self.close_detect();
         self.selection = None;
         self.selecting = false;

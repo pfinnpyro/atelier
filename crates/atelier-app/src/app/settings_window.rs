@@ -203,6 +203,8 @@ impl Viewer {
     fn general_settings(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.settings;
         ui.heading("Opening files");
+        ui.checkbox(&mut s.restore_workspace, "Reopen the previous workspace on startup")
+            .on_hover_text("Restores saved files, their windows, page and zoom when Atelier starts without a file.");
         ui.horizontal(|ui| {
             ui.label("Start at");
             ui.selectable_value(&mut s.fit_page, true, "Fit page");

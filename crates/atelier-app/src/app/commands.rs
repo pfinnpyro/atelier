@@ -47,7 +47,14 @@ impl Viewer {
             Command::Fields => self.open.as_ref().is_some_and(|o| o.form.is_some()),
             Command::AutoOrient => self.open.as_ref().is_some_and(|o| o.orienting.is_none()),
             Command::SideBySide => open && !self.organize.grid,
+            Command::ComparePdfs => open,
+            Command::EditNavigation => open,
             Command::RedactCopy => open,
+            Command::DrawRectangle
+            | Command::DrawEllipse
+            | Command::DrawArrow
+            | Command::DrawTextBox
+            | Command::EditAnnotationGeometry => open && !self.organize.grid,
             Command::PreviousTab | Command::NextTab => self.tabs.len() > 1,
             Command::ClearRecent => !self.recent.files.is_empty(),
             Command::ReopenClosedTab => !self.closed_tabs.is_empty(),
@@ -150,6 +157,15 @@ impl Viewer {
             Command::Highlight => self.highlight_selection(),
             Command::Comment => pick_tool(self, Tool::Note),
             Command::Draw => pick_tool(self, Tool::Draw),
+            Command::DrawRectangle => {
+                self.begin_geometry(super::annotation_geometry::Tool::Rectangle)
+            }
+            Command::DrawEllipse => self.begin_geometry(super::annotation_geometry::Tool::Ellipse),
+            Command::DrawArrow => self.begin_geometry(super::annotation_geometry::Tool::Arrow),
+            Command::DrawTextBox => self.begin_geometry(super::annotation_geometry::Tool::Text),
+            Command::EditAnnotationGeometry => {
+                self.begin_geometry(super::annotation_geometry::Tool::Edit)
+            }
             Command::InkSignature => pick_tool(self, Tool::Sign),
             Command::DetectFields => {
                 if self.reviewing_fields() {
@@ -179,6 +195,8 @@ impl Viewer {
                 self.apply_fit();
             }
             Command::SideBySide => self.toggle_facing(),
+            Command::ComparePdfs => self.start_compare(),
+            Command::EditNavigation => self.open_navigation(),
             Command::RedactCopy => self.open_redaction(),
             Command::Organize => self.toggle_page_grid(),
             Command::PreviousPage => self.go_to_page(page.saturating_sub(1)),

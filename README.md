@@ -69,6 +69,25 @@ cargo run --release -p atelier-cli -- info some.pdf
 
 The viewer needs Rust 1.95 or newer; the library crates build with 1.85.
 
+### Scan performance benchmark
+
+Run the headless viewer benchmark against a built-in 20-page synthetic scan.
+It reports document load time, the first visible tile, orientation decisions,
+and the first sharp render of each of the first three pages at its final rotation.
+
+```sh
+cargo test --locked -p atelier-app measure_scan_pipeline -- --ignored --nocapture
+```
+
+Set `ATELIER_QA_OCR_MODELS` to the folder containing Atelier's pinned OCR models
+to also report time to first searchable page and sustained OCR throughput.
+`ATELIER_QA_OPEN_PDF` substitutes a local PDF, and `ATELIER_QA_OCR_WORKERS`
+overrides the automatic worker count. Set `ATELIER_QA_STRICT=1` to fail when
+the first tile exceeds one second, the first three pages exceed three seconds,
+or enabled OCR falls below one page per second. Use the same input, build
+profile, model files, and hardware when comparing runs. The headless test
+measures the viewer pipeline through tile delivery.
+
 ## Releases and updates
 
 The first official release is **1.0.0**. Shared RustRover run/build/package
@@ -103,6 +122,9 @@ pages while another tab is in front. Opening a file that is already open
 brings its tab forward. The ⏷ beside Open lists the last 12 files, which also
 show on the start screen; a file that has gone is taken off the list when
 picked. Closing the window asks about each tab with unsaved changes in turn.
+Enable **Reopen the previous workspace on startup** in Settings to restore
+saved files, window groups, the active tab, page, and zoom when opening Atelier
+without a file. Crash recovery handles unsaved edits separately.
 
 ## Marking up
 
@@ -242,6 +264,41 @@ Move to start/end, rotate and export work on the selected pages.
 - **Split…** exports two new PDFs at a page boundary.
 - **Export…** saves the selected pages as a separate PDF.
 - **Print selected…** opens the Print dialog on the selected pages.
+- **Find blank pages…** previews proposed removals and highlights detected copier
+  streaks and exposed scan edges. Artifact candidates start unchecked. In the
+  review, use Up and Down to navigate and Space to change a page's selection.
+- **Undo removal** restores the last removal before saving. Ctrl/Cmd+Z and
+  Ctrl/Cmd+Shift+Z step through ordinary page, form, and annotation edits.
+- **Scan cleanup…** previews automatic deskew and edge trimming, manual crop
+  margins, and optional streak covering on the selected pages. Save writes a
+  cleaned copy. Crop and streak covering preserve underlying source content.
+
+Use **File → Page Labels and Bookmarks…** to apply labels to a range, add
+bookmarks, or rename them. Explicit labels and retained local bookmark
+destinations follow pages when reordered or exported. **File → Compare with
+PDF…** compares a second document using linked navigation, visual overlay,
+nearby text-based page matching, and word differences.
+
+The markup menu includes rectangles, ellipses, arrows, and text boxes. Use
+**Move and Resize Annotations** to adjust marks added during the current editing
+session. Use **File → Secure Redaction…** to open the redaction toolbar on
+the main canvas. Drag an area, select text, click an image, or mark detected
+table cells while using the usual zoom, pan, and page navigation. Each
+selection becomes one or more marks.
+
+**Preserve text and vectors** rebuilds supported image objects and inline
+images, embedded outline fonts including Identity-V vertical text, and
+Type 3 fonts with supported vector and inline stencil glyphs. It removes
+glyphs and image pixels that overlap marks and reconstructs the visible
+parts of crossing axis-aligned filled rectangles. Page transparency groups,
+supported blend modes, opacity, and solid color overrides are supported.
+Non-device color overrides and blend spaces are resolved to RGB without
+carrying the source profiles into the copy. Export stops on unsupported
+content such as graphics-state soft masks. **Export page images** is available
+for complex pages. Both modes
+rebuild the PDF and omit attachments, forms, annotations, document metadata,
+and revision history. Before saving, Atelier reopens the copy and verifies
+the generated objects and marked regions.
 
 Use **File → Secure Redaction…** to open the redaction toolbar on
 the main canvas. Drag an area, select text, click an image, or mark detected
@@ -270,8 +327,9 @@ applies one style to every configurable button. macOS uses its native titlebar
 so window controls retain the system's vertical placement.
 
 Saving page deletion uses a full rewrite, but tracked history can still retain earlier
-page snapshots. Deleting a page is not secure erasure. Extracting pages into a new file
-omits source-level forms/bookmarks and begins a fresh history.
+page snapshots. Use the raster redaction workflow for a copy that excludes
+source history. Extracting pages into a new file omits source-level forms and
+begins a fresh history.
 
 ## Finding tables and form fields
 

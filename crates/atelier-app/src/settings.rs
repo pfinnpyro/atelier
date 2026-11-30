@@ -80,6 +80,7 @@ pub struct Settings {
     pub ocr_workers: usize,
     /// The sidebar of page previews and the outline is shown.
     pub sidebar: bool,
+    pub restore_workspace: bool,
     /// Look for a new version when Atelier starts.
     pub check_updates: bool,
     /// Offer preview releases as well as stable ones.
@@ -109,6 +110,7 @@ impl Default for Settings {
             ocr_save: true,
             ocr_workers: 0,
             sidebar: true,
+            restore_workspace: false,
             check_updates: true,
             // Someone running a preview build has chosen previews.
             preview: crate::update::current().is_preview(),
@@ -192,6 +194,7 @@ impl Settings {
                 "ocr-save" => s.ocr_save = on,
                 "ocr-workers" => s.ocr_workers = value.trim().parse::<usize>().unwrap_or(0).min(8),
                 "sidebar" => s.sidebar = on,
+                "restore-workspace" => s.restore_workspace = on,
                 "check-updates" => s.check_updates = on,
                 "channel" => s.preview = value.trim() == "preview",
                 "memory" => s.memory = crate::memory::MemoryUse::parse(value),
@@ -226,6 +229,7 @@ impl Settings {
             if self.preview { "preview" } else { "stable" }
         );
         text.push_str(&format!("certify-ink = {}\n", self.certify_ink));
+        text.push_str(&format!("restore-workspace = {}\n", self.restore_workspace));
         text.push_str(&format!("ocr-workers = {}\n", self.ocr_workers));
         text.push_str(&format!("check-mark = {}\n", self.check_mark.key()));
         text.push_str(&format!("memory = {}\n", self.memory.key()));
@@ -276,6 +280,7 @@ mod tests {
             ocr_save: false,
             ocr_workers: 3,
             sidebar: false,
+            restore_workspace: true,
             check_updates: false,
             preview: true,
             check_mark: atelier_form::CheckMark::Cross,

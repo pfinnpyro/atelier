@@ -2,7 +2,7 @@
 //! way their text runs, and swapping in the document rebuilt after any
 //! change.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,6 +13,39 @@ use atelier_view::{Basis, Layout, PageGeom};
 use super::Viewer;
 use crate::settings::Settings;
 use crate::worker::OcrRun;
+
+pub(super) struct EditJournal {
+    last: atelier_form::Session,
+    undo: VecDeque<atelier_form::Session>,
+    redo: Vec<atelier_form::Session>,
+    restoring: bool,
+}
+
+impl EditJournal {
+    pub(super) fn new(session: &atelier_form::Session) -> Self {
+        Self {
+            last: session.clone(),
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            restoring: false,
+        }
+    }
+
+    fn observe(&mut self, session: &atelier_form::Session) {
+        if session.tracking_enabled() || self.last.tracking_enabled() {
+            *self = Self::new(session);
+            return;
+        }
+        let previous = std::mem::replace(&mut self.last, session.clone());
+        if !self.restoring && previous.edit_serial() != session.edit_serial() {
+            self.redo.clear();
+            self.undo.push_back(previous);
+            if self.undo.len() > 32 {
+                self.undo.pop_front();
+            }
+        }
+    }
+}
 
 impl Viewer {
     /// Swaps in the document rebuilt from the changes. `pages` look
@@ -45,6 +78,7 @@ impl Viewer {
         if let Some(w) = built.warnings.first() {
             self.error = Some(w.to_string());
         }
+        o.edits.observe(&o.session);
         match (&mut o.form, built.form) {
             (Some(fv), Some(form)) => {
                 fv.tab = form.tab_order(&built.doc);
@@ -154,7 +188,7 @@ impl Viewer {
         self.start_run_with_models(quiet, turn, ocr);
     }
 
-    fn start_run_with_models(
+    pub(super) fn start_run_with_models(
         &mut self,
         quiet: bool,
         turn: bool,
@@ -448,22 +482,87 @@ impl Viewer {
             self.error = Some(error.to_string());
             return;
         }
+        let saved = o.session.clone();
         let Some(old) = o.session.delete_pages(pages) else {
             self.error = Some("A document needs at least one page, so the last ones stay.".into());
             return;
         };
+        if old.len() == saved.page_count() {
+            return;
+        }
+        let n = saved.page_count() - old.len();
         let keep = pages.iter().min().copied().unwrap_or(0);
         let old: Vec<Option<usize>> = old.into_iter().map(Some).collect();
         let before = self.generation;
         self.rearranged(&old, Some(keep.min(old.len() - 1)));
+        let o = self.open.as_mut().unwrap();
         if self.generation == before {
+            o.session = saved;
             return;
         }
-        let n = pages.len();
         self.notice = Some(format!(
             "Removed {n} {}. Save to keep the change.",
             if n == 1 { "page" } else { "pages" }
         ));
+    }
+
+    pub(super) fn can_undo_page_removal(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| {
+            !o.session.tracking_enabled()
+                && o.edits
+                    .undo
+                    .back()
+                    .is_some_and(|previous| previous.page_count() > o.session.page_count())
+        })
+    }
+
+    pub(super) fn undo_page_removal(&mut self) -> bool {
+        self.can_undo_page_removal() && self.apply_edit_history(false)
+    }
+
+    pub(super) fn apply_edit_history(&mut self, redo: bool) -> bool {
+        if self
+            .open
+            .as_ref()
+            .is_none_or(|o| o.session.tracking_enabled())
+        {
+            return false;
+        }
+        self.finish_editing(true);
+        let page = self.current_page();
+        let o = self.open.as_mut().unwrap();
+        let restore = if redo {
+            o.edits.redo.pop()
+        } else {
+            o.edits.undo.pop_back()
+        };
+        let Some(restore) = restore else {
+            return false;
+        };
+        let count = restore.page_count();
+        let current = std::mem::replace(&mut o.session, restore);
+        o.edits.restoring = true;
+        let before = self.generation;
+        self.rearranged(&vec![None; count], Some(page.min(count.saturating_sub(1))));
+        let o = self.open.as_mut().unwrap();
+        o.edits.restoring = false;
+        if self.generation == before {
+            let restore = std::mem::replace(&mut o.session, current);
+            if redo {
+                o.edits.redo.push(restore);
+            } else {
+                o.edits.undo.push_back(restore);
+            }
+        } else if redo {
+            o.layers_pending = false;
+            o.edits.undo.push_back(current);
+            self.notice = Some("Redid the last edit.".into());
+        } else {
+            o.layers_pending = false;
+            o.edits.redo.push(current);
+            self.notice = Some("Undid the last edit.".into());
+        }
+        true
     }
 
     /// Inserts the chosen PDF before `at` (the page count means the end).
@@ -570,6 +669,7 @@ impl Viewer {
                 return;
             }
         };
+        o.edits.observe(&o.session);
         if let Some(w) = built.warnings.first() {
             self.error = Some(w.to_string());
         }
@@ -597,6 +697,7 @@ impl Viewer {
             }
         }
         remap(&mut o.thumbs, old);
+        o.page_labels = atelier_form::page_labels(&o.doc);
         remap(&mut o.text, old);
         // Work still running for the old order (auto-orient, OCR, the
         // outline) reports pages by their old place: its results are
