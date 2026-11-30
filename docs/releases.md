@@ -6,11 +6,11 @@ The workspace builds Atelier **1.2.2** from the stable tag `v1.2.2`.
 See the [1.2.2 release notes](release-notes-1.2.2.md) and
 [1.2.1 release notes](release-notes-1.2.1.md) for user-facing changes.
 
-## Preview: 1.2.3-beta.2
+## Preview: 1.2.3-beta.3
 
-The [1.2.3 beta 2 notes](release-notes-1.2.3-beta.2.md) describe Word to PDF
-conversion. The release also includes the Secure Redaction color and
-transparency fixes from [1.2.3 beta 1](release-notes-1.2.3-beta.1.md).
+The [1.2.3 beta 3 notes](release-notes-1.2.3-beta.3.md) describe document
+comparison, page labels and bookmarks, scan cleanup, shape markup, workspace
+restore, and Word to PDF conversion. Beta 2 was built but not published.
 
 ## Earlier preview: 1.1.0-beta.7
 

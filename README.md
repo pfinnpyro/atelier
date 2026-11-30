@@ -54,6 +54,7 @@ cmap-resources (BSD-3-Clause; see
 | `atelier-app` | The viewer window (`atelier-viewer`), built on eframe (winit, wgpu and egui) |
 | `atelier-convert` | Turns Word documents into PDFs by running LibreOffice headless, with macros switched off |
 | `atelier-cli` | The `atelier` command for inspecting and rendering files |
+| `atelier-ffi` | C interface to the engine, built as `atelier.dll` for other languages |
 
 Damaged files are read the way other viewers read them: a wrong `/Length`, wrong
 object offsets, a broken `startxref` or a missing xref table are repaired by
@@ -300,25 +301,6 @@ rebuild the PDF and omit attachments, forms, annotations, document metadata,
 and revision history. Before saving, Atelier reopens the copy and verifies
 the generated objects and marked regions.
 
-Use **File → Secure Redaction…** to open the redaction toolbar on
-the main canvas. Drag an area, select text, click an image, or mark detected
-table cells while using the usual zoom, pan, and page navigation. Each
-selection becomes one or more marks.
-
-**Preserve text and vectors** rebuilds supported image objects and inline
-images, embedded outline fonts including Identity-V vertical text, and
-Type 3 fonts with supported vector and inline stencil glyphs. It removes
-glyphs and image pixels that overlap marks and reconstructs the visible
-parts of crossing axis-aligned filled rectangles. Page transparency groups,
-supported blend modes, opacity, and solid color overrides are supported.
-Non-device color overrides and blend spaces are resolved to RGB without
-carrying the source profiles into the copy. Export stops on unsupported
-content such as graphics-state soft masks. **Export page images** is available
-for complex pages. Both modes
-rebuild the PDF and omit attachments, forms, annotations, document metadata,
-and revision history. Before saving, Atelier reopens the copy and verifies
-the generated objects and marked regions.
-
 The navigation sidebar retains page previews, outline, thumbnail spreads,
 selection, rotation and deletion. Find (Ctrl/Cmd+F or the main menu) reveals
 search. **Side by side** in the toolbar pairs pages in the main document view.
@@ -488,6 +470,10 @@ links that launch programs, print scripts) ever runs.
 | Page Up, Page Down, Space, Home, End, arrows | Move through the document |
 | Drag | Select text; Ctrl+C copies it, Esc clears it |
 | Ctrl+F, Enter, Shift+Enter, F3 | Search, next match, previous match |
+## Using the engine from .NET
+
+`dotnet/` holds `Atelier.Net`, a NuGet package that calls the engine in-process
+through P/Invoke. See [dotnet/README.md](dotnet/README.md).
 
 ## The `atelier` command
 
