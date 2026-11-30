@@ -11,6 +11,8 @@ pub enum Command {
     CheckUpdates,
     Quit,
     Open,
+    ConvertWord,
+    ConvertWordFolder,
     OpenRecent(usize),
     ClearRecent,
     #[cfg(windows)]
@@ -98,6 +100,8 @@ impl Command {
                 | CheckUpdates
                 | Quit
                 | Open
+                | ConvertWord
+                | ConvertWordFolder
                 | OpenRecent(_)
                 | ClearRecent
                 | ReopenClosedTab
@@ -146,6 +150,11 @@ const MARK: &[Entry] = &[
     Item(C::BackInk, "Back Ink with a Certificate…", ""),
 ];
 
+const CONVERT: &[Entry] = &[
+    Item(C::ConvertWord, "Word Files…", ""),
+    Item(C::ConvertWordFolder, "Folder of Word Files…", ""),
+];
+
 /// The menus, in menu-bar order. The Mac adds its own application and
 /// Window menus around them; elsewhere [`APP`] follows them.
 pub const MENUS: &[MenuDef] = &[
@@ -154,6 +163,7 @@ pub const MENUS: &[MenuDef] = &[
         entries: &[
             Item(C::Open, "Open…", "Mod+O"),
             Recent,
+            Sub("Convert Word to PDF", CONVERT),
             #[cfg(windows)]
             Item(C::ShowInExplorer, "Show in File Explorer", ""),
             Separator,

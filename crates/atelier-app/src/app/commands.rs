@@ -104,6 +104,8 @@ impl Viewer {
             }
             Command::Quit => self.quit(),
             Command::Open => self.pick_file(),
+            Command::ConvertWord => self.convert_word(false),
+            Command::ConvertWordFolder => self.convert_word(true),
             Command::OpenRecent(i) => {
                 if let Some(path) = self.recent.files.get(i).cloned() {
                     self.open_recent(&path);
