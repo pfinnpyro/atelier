@@ -27,7 +27,13 @@ struct Reader<'a> {
     master: String,
     depth: usize,
     top: bool,
+    /// Table cells made so far: repeat counts multiply, and a few bytes can
+    /// ask for millions of them.
+    cells: usize,
 }
+
+/// More table cells than this in one document are left out.
+const MAX_CELLS: usize = 100_000;
 
 fn length(s: &str) -> Option<f64> {
     let s = s.trim();
@@ -602,9 +608,12 @@ impl<'a> Reader<'a> {
         depth: usize,
         out: &mut Vec<Block>,
     ) -> Result<(), String> {
-        if depth > 10 {
+        if depth > 150 {
             return Err("the document's lists are nested too deeply".into());
         }
+        // List styles have ten levels; deeper items are drawn at the tenth,
+        // as LibreOffice draws them.
+        let level = depth.min(10);
         let name = n.attr("style-name").or(outer).unwrap_or("").to_owned();
         let goes_on =
             n.attr("continue-numbering") == Some("true") || n.attr("continue-list").is_some();
@@ -620,14 +629,14 @@ impl<'a> Reader<'a> {
                 .and_then(|v| v.parse::<usize>().ok())
             {
                 let counts = self.counts.entry(name.clone()).or_default();
-                counts.resize(depth, 0);
-                counts[depth - 1] = v.saturating_sub(1);
+                counts.resize(level, 0);
+                counts[level - 1] = v.saturating_sub(1);
             }
             let mut first = item.name == "list-item";
             for e in item.els() {
                 match e.name.as_str() {
                     "p" | "h" => {
-                        let p = self.para(e, Some(&(name.clone(), depth, first)))?;
+                        let p = self.para(e, Some(&(name.clone(), level, first)))?;
                         first = false;
                         out.push(Block::Para(p));
                         out.append(&mut self.after);
@@ -833,7 +842,13 @@ impl<'a> Reader<'a> {
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(1usize);
                     for _ in 0..again.clamp(1, 1000) {
+                        if self.cells >= MAX_CELLS {
+                            self.doc
+                                .warn("A table was cut short: the document has too many cells.");
+                            break;
+                        }
                         let row = self.row(e, open, header)?;
+                        self.cells += row.cells.len().max(1);
                         t.rows.push(row);
                     }
                 }
@@ -1051,6 +1066,7 @@ pub fn read(zip: &Zip) -> Result<Doc, String> {
         master: "Standard".into(),
         depth: 0,
         top: true,
+        cells: 0,
     };
     for root in [&styles, &content] {
         for f in root

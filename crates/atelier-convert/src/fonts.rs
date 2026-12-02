@@ -454,6 +454,8 @@ const ALIKE: &[&[&str]] = &[
     &["arial", "helvetica", "liberation sans", "arimo"],
     &["times new roman", "times", "liberation serif", "tinos"],
     &["courier new", "courier", "liberation mono", "cousine"],
+    // LibreOffice's bullets and symbols.
+    &["opensymbol", "starsymbol", "segoe ui symbol", "dejavu sans"],
 ];
 const FALLBACK: &[&str] = &[
     "arial",
@@ -462,6 +464,19 @@ const FALLBACK: &[&str] = &[
     "segoe ui",
     "segoe ui symbol",
     "cambria math",
+    // Scripts the fonts above leave out: Indic, Thai and Lao, Ethiopic,
+    // Cherokee and others, as Windows, the Mac and Linux ship them.
+    "nirmala ui",
+    "leelawadee ui",
+    "ebrima",
+    "gadugi",
+    "segoe ui historic",
+    "segoe ui emoji",
+    "mangal",
+    "kohinoor devanagari",
+    "thonburi",
+    "noto sans devanagari",
+    "noto sans thai",
     "ms gothic",
     "yu gothic",
     "microsoft yahei",
@@ -477,10 +492,35 @@ pub struct Fonts {
     pub faces: Vec<Face>,
     by_name: HashMap<(String, bool, bool), Option<usize>>,
     by_char: HashMap<(String, bool, bool, char), (usize, u32)>,
-    pub warnings: Vec<String>,
+    warnings: Vec<String>,
+    /// Characters no installed font has, in the order met.
+    missing: Vec<char>,
 }
 
 impl Fonts {
+    /// What could not be done as asked, with the characters no font has
+    /// gathered into one note.
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        let mut out = std::mem::take(&mut self.warnings);
+        let missing = std::mem::take(&mut self.missing);
+        let named = |c: &char| format!("{c} (U+{:04X})", *c as u32);
+        let shown = missing
+            .iter()
+            .take(12)
+            .map(named)
+            .collect::<Vec<_>>()
+            .join(", ");
+        match missing.len() {
+            0 => {}
+            1 => out.push(format!("No installed font has the character {shown}.")),
+            2..=12 => out.push(format!("No installed font has these characters: {shown}.")),
+            n => out.push(format!(
+                "No installed font has {n} of the characters used, among them {shown}."
+            )),
+        }
+        out
+    }
+
     fn named(&mut self, family: &str, bold: bool, italic: bool) -> Option<usize> {
         let key = (family.to_owned(), bold, italic);
         if let Some(hit) = self.by_name.get(&key) {
@@ -514,10 +554,22 @@ impl Fonts {
 
     /// The face for a family, or the closest to it that is installed.
     pub fn face(&mut self, family: &str, bold: bool, italic: bool) -> Result<usize, String> {
-        let family = family.trim().trim_matches(['"', '\'']).to_lowercase();
-        if let Some(f) = self.named(&family, bold, italic) {
-            return Ok(f);
+        // Some writers give a list to try in turn: "Liberation Sans;Arial".
+        let clean = |n: &str| n.trim().trim_matches(['"', '\'']).trim().to_owned();
+        let listed: Vec<String> = family
+            .split([';', ','])
+            .map(clean)
+            .filter(|n| !n.is_empty())
+            .take(8)
+            .collect();
+        for n in &listed {
+            if let Some(f) = self.named(&n.to_lowercase(), bold, italic) {
+                return Ok(f);
+            }
         }
+        // Named in notes as the document spells it.
+        let shown = listed.first().cloned().unwrap_or_default();
+        let family = shown.to_lowercase();
         // Word's name for a font's letters of one region.
         for end in [" ce", " cyr", " greek", " tur", " baltic"] {
             if let Some(f) = family
@@ -548,7 +600,7 @@ impl Fonts {
         };
         if alike.is_none() && family.chars().any(char::is_alphanumeric) {
             self.warn(format!(
-                "The font {family} is not installed; a similar one was used."
+                "The font {shown} is not installed; a similar one was used."
             ));
         }
         let names: Vec<&str> = alike
@@ -616,12 +668,8 @@ impl Fonts {
             }
         }
         let (f, g) = hit.unwrap_or_else(|| {
-            let text = format!(
-                "No installed font has the character {c} (U+{:04X}).",
-                c as u32
-            );
-            if !self.warnings.contains(&text) {
-                self.warnings.push(text);
+            if !self.missing.contains(&c) && self.missing.len() < 10_000 {
+                self.missing.push(c);
             }
             (first, 0)
         });

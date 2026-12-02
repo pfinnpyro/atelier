@@ -354,3 +354,165 @@ pub fn number(n: usize, format: u8) -> String {
         _ => n.to_string(),
     }
 }
+
+/// Word's own limits, in points: the largest type, and the widest page,
+/// indent or space it allows.
+const MAX_TYPE: f64 = 1638.0;
+const MAX_LENGTH: f64 = 1584.0;
+
+/// A number from the file made finite and held within bounds; what is not a
+/// number at all becomes `or`.
+fn bound(v: f64, low: f64, high: f64, or: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(low, high)
+    } else {
+        or
+    }
+}
+
+/// Makes every number in a document finite and within what Word allows,
+/// whichever reader made it, so that the layout never meets a length that
+/// is not a number or is too large to lay out.
+pub fn sanitize(doc: &mut Doc) {
+    let mut fixed = std::collections::HashMap::new();
+    let mut s = Sanitizer { fixed: &mut fixed };
+    doc.default_tab = bound(doc.default_tab, 0.0, MAX_LENGTH, 36.0);
+    for section in &mut doc.sections {
+        s.section(section);
+    }
+    for note in &mut doc.notes {
+        s.blocks(note, 0);
+    }
+}
+
+struct Sanitizer<'a> {
+    /// Styles already put right, by where the original is.
+    fixed: &'a mut std::collections::HashMap<*const Char, Rc<Char>>,
+}
+
+impl Sanitizer<'_> {
+    fn char(&mut self, c: &mut Rc<Char>) {
+        let ok = |c: &Char| {
+            c.size.is_finite()
+                && (0.5..=MAX_TYPE).contains(&c.size)
+                && c.spacing.is_finite()
+                && c.spacing.abs() <= MAX_LENGTH
+        };
+        if ok(c) {
+            return;
+        }
+        let key = Rc::as_ptr(c);
+        let made = self
+            .fixed
+            .entry(key)
+            .or_insert_with(|| {
+                let mut n = (**c).clone();
+                n.size = bound(n.size, 0.5, MAX_TYPE, 10.0);
+                n.spacing = bound(n.spacing, -MAX_LENGTH, MAX_LENGTH, 0.0);
+                Rc::new(n)
+            })
+            .clone();
+        *c = made;
+    }
+
+    fn borders(b: &mut Borders) {
+        for b in b.iter_mut().flatten() {
+            b.width = bound(b.width, 0.0, 12.0, 0.5);
+            b.space = bound(b.space, 0.0, 31.0, 0.0);
+        }
+    }
+
+    fn section(&mut self, s: &mut Section) {
+        s.width = bound(s.width, 36.0, MAX_LENGTH, 612.0);
+        s.height = bound(s.height, 36.0, MAX_LENGTH, 792.0);
+        for m in &mut s.margin {
+            *m = bound(*m, 0.0, MAX_LENGTH, 72.0);
+        }
+        // Margins that leave no room are shrunk to leave some.
+        for (size, a, b) in [(s.width, 1, 3), (s.height, 0, 2)] {
+            let room = size - 36.0;
+            let taken = s.margin[a] + s.margin[b];
+            if taken > room {
+                let k = room.max(0.0) / taken;
+                s.margin[a] *= k;
+                s.margin[b] *= k;
+            }
+        }
+        s.header_at = bound(s.header_at, 0.0, s.height / 2.0, 36.0);
+        s.footer_at = bound(s.footer_at, 0.0, s.height / 2.0, 36.0);
+        s.columns = s.columns.clamp(1, 45);
+        s.column_gap = bound(s.column_gap, 0.0, MAX_LENGTH, 36.0);
+        for b in s.headers.iter_mut().chain(&mut s.footers).flatten() {
+            self.blocks(&mut b.blocks, 0);
+        }
+        self.blocks(&mut s.blocks, 0);
+    }
+
+    fn blocks(&mut self, blocks: &mut [Block], depth: usize) {
+        // Deeper than the layout goes, which refuses it.
+        if depth > 64 {
+            return;
+        }
+        for b in blocks {
+            match b {
+                Block::Para(p) => self.para(p),
+                Block::Table(t) => {
+                    for g in &mut t.grid {
+                        *g = bound(*g, 0.0, MAX_LENGTH, 0.0);
+                    }
+                    t.indent = bound(t.indent, -MAX_LENGTH, MAX_LENGTH, 0.0);
+                    for r in &mut t.rows {
+                        r.height = bound(r.height, 0.0, MAX_LENGTH, 0.0);
+                        for c in &mut r.cells {
+                            for p in &mut c.pad {
+                                *p = bound(*p, 0.0, MAX_LENGTH, 0.0);
+                            }
+                            Self::borders(&mut c.borders);
+                            self.blocks(&mut c.blocks, depth + 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn para(&mut self, p: &mut Para) {
+        for v in [&mut p.left, &mut p.right, &mut p.first] {
+            *v = bound(*v, -MAX_LENGTH, MAX_LENGTH, 0.0);
+        }
+        p.before = bound(p.before, 0.0, MAX_LENGTH, 0.0);
+        p.after = bound(p.after, 0.0, MAX_LENGTH, 0.0);
+        p.leading = match p.leading {
+            Leading::Multiple(m) => Leading::Multiple(bound(m, 0.06, 132.0, 1.0)),
+            Leading::Exact(h) => Leading::Exact(bound(h, 0.0, MAX_LENGTH, 12.0)),
+            Leading::AtLeast(h) => Leading::AtLeast(bound(h, 0.0, MAX_LENGTH, 0.0)),
+        };
+        Self::borders(&mut p.borders);
+        p.tabs.retain(|t| t.at.is_finite());
+        p.tabs.truncate(64);
+        for t in &mut p.tabs {
+            t.at = t.at.clamp(-MAX_LENGTH, MAX_LENGTH * 2.0);
+        }
+        self.char(&mut p.mark);
+        if let Some(l) = &mut p.label {
+            self.char(&mut l.char);
+        }
+        for r in &mut p.runs {
+            match r {
+                Inline::Text(_, c)
+                | Inline::Tab(c)
+                | Inline::Field(_, c)
+                | Inline::Note(_, _, c) => self.char(c),
+                Inline::Image(im) => {
+                    im.width = bound(im.width, 0.0, MAX_LENGTH * 4.0, 72.0);
+                    im.height = bound(im.height, 0.0, MAX_LENGTH * 4.0, 72.0);
+                    if let Some(at) = &mut im.place {
+                        at.x = bound(at.x, -MAX_LENGTH, MAX_LENGTH * 2.0, 0.0);
+                        at.y = bound(at.y, -MAX_LENGTH, MAX_LENGTH * 2.0, 0.0);
+                    }
+                }
+                Inline::Break(_) => {}
+            }
+        }
+    }
+}

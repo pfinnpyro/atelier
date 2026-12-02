@@ -147,7 +147,8 @@ pub struct Pdf {
 /// Converts a document held in memory. What it is goes by what is in it,
 /// not its name: Word opens RTF named .doc, and so does this.
 pub fn to_pdf(data: &[u8]) -> Result<Pdf, String> {
-    let doc = read(data)?;
+    let mut doc = read(data)?;
+    model::sanitize(&mut doc);
     let out = layout::lay_out(&doc)?;
     Ok(Pdf {
         bytes: pdf::write(&out, &doc.title),

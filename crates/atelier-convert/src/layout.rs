@@ -14,6 +14,8 @@ use crate::model::*;
 const MAX_PAGES: usize = 20_000;
 /// Tables inside tables deeper than this are refused.
 const MAX_NESTING: usize = 12;
+/// Decoded pictures held for the PDF, all together.
+const MAX_PICTURE_BYTES: usize = 512 << 20;
 
 #[derive(Clone, Debug)]
 pub enum Op {
@@ -141,6 +143,8 @@ struct Layout<'a> {
     fonts: Fonts,
     images: Vec<Picture>,
     seen: HashMap<*const u8, Option<usize>>,
+    /// The bytes the decoded pictures take so far.
+    picture_bytes: usize,
     warnings: Vec<String>,
     page: usize,
     total: usize,
@@ -196,7 +200,22 @@ impl Layout<'_> {
         if let Some(hit) = self.seen.get(&key) {
             return *hit;
         }
-        let made = image::read(data).map(|p| {
+        if self.picture_bytes.saturating_add(image::read_size(data)) > MAX_PICTURE_BYTES {
+            self.warn("Some pictures were left out: together they are too large.");
+            self.seen.insert(key, None);
+            return None;
+        }
+        let read = image::read(data);
+        let size = read
+            .as_ref()
+            .map_or(0, |p| p.data.len() + p.alpha.as_ref().map_or(0, Vec::len));
+        if read.is_some() && self.picture_bytes.saturating_add(size) > MAX_PICTURE_BYTES {
+            self.warn("Some pictures were left out: together they are too large.");
+            self.seen.insert(key, None);
+            return None;
+        }
+        self.picture_bytes += size;
+        let made = read.map(|p| {
             self.images.push(p);
             self.images.len() - 1
         });
@@ -1168,10 +1187,14 @@ impl Pager<'_, '_> {
 
     /// The body starts below a header taller than the top margin.
     fn body_top(&mut self) -> f64 {
-        let s = self.section().clone();
+        // Borrowed through the document, not cloned: a section holds all of
+        // its blocks, and copying them for every page made long documents
+        // take time in the square of their length.
+        let doc = self.l.doc;
+        let s = &doc.sections[self.now.section];
         let h = banner(
             &s.headers,
-            &s,
+            s,
             self.l.doc.even_odd,
             self.now.first,
             self.now.number,
@@ -1328,6 +1351,7 @@ fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String
         fonts: Fonts::default(),
         images: Vec::new(),
         seen: HashMap::new(),
+        picture_bytes: 0,
         warnings: Vec::new(),
         page: 1,
         total,
@@ -1477,7 +1501,7 @@ pub fn lay_out(doc: &Doc) -> Result<Output, String> {
     }
     let mut warnings = doc.warnings.clone();
     warnings.append(&mut l.warnings);
-    warnings.append(&mut l.fonts.warnings);
+    warnings.extend(l.fonts.take_warnings());
     Ok(Output {
         pages,
         fonts: l.fonts,

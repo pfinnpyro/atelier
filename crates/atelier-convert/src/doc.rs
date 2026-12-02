@@ -297,6 +297,16 @@ struct Reader {
     end_count: usize,
     mark: Option<String>,
     depth: usize,
+    drawings: Drawings,
+    /// Where the main text and the headers' text end.
+    stories: [u32; 3],
+    /// The current section's top and left margins, for shapes placed
+    /// from them.
+    margin: (f64, f64),
+    /// Text boxes already set, so a box anchored again is not repeated.
+    boxes_done: std::collections::HashSet<u32>,
+    /// Text boxes met in a paragraph, set after it.
+    boxes: Vec<Block>,
     doc: Doc,
 }
 
@@ -542,9 +552,9 @@ impl Reader {
                                 },
                                 ..CellDef::default()
                             };
-                            for k in 0..4 {
+                            for (k, border) in c.borders.iter_mut().enumerate() {
                                 let b = tc.get(4 + k * 4..8 + k * 4).unwrap_or(&[]);
-                                c.borders[k] = brc80(b).flatten();
+                                *border = brc80(b).flatten();
                             }
                             c
                         })
@@ -579,9 +589,9 @@ impl Reader {
                         usize::from(first)..usize::from(last).min(row.cells.len())
                     };
                     for c in row.cells.get_mut(some).into_iter().flatten() {
-                        for k in 0..4 {
+                        for (k, pad) in c.pad.iter_mut().enumerate() {
                             if sides & 1 << k != 0 {
-                                c.pad[k] = Some(w);
+                                *pad = Some(w);
                             }
                         }
                     }
@@ -597,9 +607,9 @@ impl Reader {
                     let new = if op == 0xd62f { brc(rest) } else { brc80(rest) };
                     let some = usize::from(first)..usize::from(last).min(row.cells.len());
                     for c in row.cells.get_mut(some).into_iter().flatten() {
-                        for k in 0..4 {
+                        for (k, border) in c.borders.iter_mut().enumerate() {
                             if sides & 1 << k != 0 {
-                                c.borders[k] = new.flatten();
+                                *border = new.flatten();
                             }
                         }
                     }
@@ -682,10 +692,16 @@ impl Reader {
 
     /// The blocks between two positions.
     fn blocks(&mut self, from: u32, to: u32) -> Result<Vec<Block>, String> {
-        self.depth += 1;
-        if self.depth > 8 {
+        if self.depth >= 8 {
             return Err(BAD.into());
         }
+        self.depth += 1;
+        let made = self.blocks_in(from, to);
+        self.depth -= 1;
+        made
+    }
+
+    fn blocks_in(&mut self, from: u32, to: u32) -> Result<Vec<Block>, String> {
         let mut flow = Flow::default();
         let mut fields: Vec<FieldState> = Vec::new();
         let mut cp = from;
@@ -705,7 +721,6 @@ impl Reader {
             cp = end;
         }
         flow.close(0);
-        self.depth -= 1;
         Ok(std::mem::take(&mut flow.done))
     }
 
@@ -886,7 +901,9 @@ impl Reader {
                     }
                 }
                 0x02 if e.special => {
-                    if let Some((a, b, is_end)) = self.notes.get(&(cp - 1)).copied() {
+                    // Notes hold no notes of their own.
+                    let note = self.notes.get(&(cp - 1)).filter(|_| self.mark.is_none());
+                    if let Some((a, b, is_end)) = note.copied() {
                         self.note(a, b, is_end, &c, &mut runs)?;
                     } else if let Some(m) = self.mark.clone() {
                         let mut s = (*c).clone();
@@ -894,7 +911,7 @@ impl Reader {
                         runs.push(Inline::Text(m, Rc::new(s)));
                     }
                 }
-                0x08 if e.special => self.doc.warn("Drawings and text boxes were left out."),
+                0x08 if e.special => self.drawing(cp - 1, &mut runs)?,
                 0x09 => runs.push(Inline::Tab(c)),
                 0x0b => runs.push(Inline::Break(Break::Line)),
                 0x0e => runs.push(Inline::Break(Break::Column)),
@@ -941,15 +958,97 @@ impl Reader {
                         ..p
                     }),
                 );
+                for b in std::mem::take(&mut self.boxes) {
+                    flow.add(depth, b);
+                }
                 return Ok(());
             }
             runs.push(Inline::Break(Break::Page));
         }
         p.runs = runs;
         flow.add(depth, Block::Para(p));
+        for b in std::mem::take(&mut self.boxes) {
+            flow.add(depth, b);
+        }
         if stop == 0x07 || (x.inner_cell && x.depth > 1) {
             flow.end_cell();
         }
+        Ok(())
+    }
+
+    /// A floating shape anchored at a character: its picture, placed or set
+    /// in the text, and the text of a text box, set after the paragraph.
+    fn drawing(&mut self, cp: u32, runs: &mut Vec<Inline>) -> Result<(), String> {
+        let [text, ftn, hdd] = self.stories;
+        let (k, at) = if cp < text {
+            (0, cp)
+        } else if cp >= text.saturating_add(ftn)
+            && cp < text.saturating_add(ftn).saturating_add(hdd)
+        {
+            (1, cp.saturating_sub(text).saturating_sub(ftn))
+        } else {
+            return Ok(());
+        };
+        let Some(spa) = self.drawings.anchors[k].get(&at).copied() else {
+            self.doc.warn("Drawn shapes were left out.");
+            return Ok(());
+        };
+        if let Some(&(from, to)) = self.drawings.boxes[k].get(&spa.spid) {
+            if self.boxes_done.insert(spa.spid) {
+                let saved = std::mem::take(&mut self.boxes);
+                let blocks = self.blocks(from, to);
+                self.boxes = saved;
+                match blocks {
+                    Ok(blocks) => {
+                        self.boxes.extend(blocks);
+                        self.doc
+                            .warn("Drawn shapes were left out; the text in them is kept in line.");
+                    }
+                    Err(_) => self
+                        .doc
+                        .warn("A text box could not be read and was left out."),
+                }
+            }
+            return Ok(());
+        }
+        let picture = self.drawings.shapes[k]
+            .get(&spa.spid)
+            .copied()
+            .and_then(|(i, cropped)| Some((self.drawings.blips.get(i)?.clone()?, cropped)));
+        let Some((data, cropped)) = picture else {
+            self.doc.warn("Drawn shapes were left out.");
+            return Ok(());
+        };
+        if cropped {
+            self.doc.warn("A cropped picture is shown whole.");
+        }
+        let tw = |v: i32| f64::from(v) / 20.0;
+        let (width, height) = (
+            tw(spa.right.saturating_sub(spa.left)).clamp(1.0, 14_400.0),
+            tw(spa.bottom.saturating_sub(spa.top)).clamp(1.0, 14_400.0),
+        );
+        // Measured from: 0 the margin, 1 the page, 2 the column or paragraph.
+        let (bx, by, wrap) = (
+            (spa.flags >> 1) & 3,
+            (spa.flags >> 3) & 3,
+            (spa.flags >> 5) & 15,
+        );
+        let place = (wrap == 3).then(|| Place {
+            x: tw(spa.left) + if bx == 0 { self.margin.1 } else { 0.0 },
+            y: tw(spa.top) + if by == 0 { self.margin.0 } else { 0.0 },
+            from_page_x: bx != 2,
+            from_page_y: by != 2,
+        });
+        if place.is_none() {
+            self.doc
+                .warn("Text does not wrap around floating pictures; they are set in the text.");
+        }
+        runs.push(Inline::Image(Image {
+            data,
+            width,
+            height,
+            place,
+        }));
         Ok(())
     }
 
@@ -1036,6 +1135,191 @@ fn push(runs: &mut Vec<Inline>, ch: char, c: Rc<Char>) {
         }
     }
     runs.push(Inline::Text(ch.to_string(), c));
+}
+
+/// Where a floating shape is anchored: its id, its box in twips, and how
+/// that box is measured and wrapped.
+#[derive(Clone, Copy)]
+struct Spa {
+    spid: u32,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    flags: u16,
+}
+
+/// The floating shapes of the main text and of the headers: their anchors
+/// by character position, the picture each shape shows, and the text box
+/// stories by shape.
+#[derive(Default)]
+struct Drawings {
+    anchors: [HashMap<u32, Spa>; 2],
+    /// For each shape: its picture's place in the store, and whether it
+    /// is cropped.
+    shapes: [HashMap<u32, (usize, bool)>; 2],
+    blips: Vec<Option<Rc<[u8]>>>,
+    /// Each text box's story, from and to, by shape.
+    boxes: [HashMap<u32, (u32, u32)>; 2],
+}
+
+/// The records of an OfficeArt list: each one's version and instance, its
+/// kind, and its body.
+fn records(d: &[u8]) -> impl Iterator<Item = (u16, u16, &[u8])> {
+    let mut at = 0usize;
+    std::iter::from_fn(move || {
+        let (head, kind, len) = (u16le(d, at)?, u16le(d, at + 2)?, u32le(d, at + 4)?);
+        let body = d.get(at + 8..)?;
+        let body = &body[..(len as usize).min(body.len())];
+        at = at.checked_add(8)?.checked_add(len as usize)?;
+        Some((head, kind, body))
+    })
+    .take(1 << 16)
+}
+
+/// Each shape in a drawing with the picture it shows, looking into groups.
+fn shapes(d: &[u8], depth: usize, out: &mut HashMap<u32, (usize, bool)>) {
+    if depth > 8 {
+        return;
+    }
+    for (_, kind, body) in records(d) {
+        match kind {
+            0xf002 | 0xf003 => shapes(body, depth + 1, out),
+            0xf004 => {
+                let (mut spid, mut pib, mut cropped) = (None, None, false);
+                for (head, kind, b) in records(body) {
+                    match kind {
+                        0xf00a => spid = u32le(b, 0),
+                        0xf00b | 0xf122 => {
+                            for i in 0..usize::from(head >> 4) {
+                                let (Some(id), Some(v)) = (u16le(b, i * 6), u32le(b, i * 6 + 2))
+                                else {
+                                    break;
+                                };
+                                match id & 0x3fff {
+                                    0x104 => pib = Some(v as usize),
+                                    0x100..=0x103 if v != 0 => cropped = true,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        0xf003 => shapes(b, depth + 1, out),
+                        _ => {}
+                    }
+                }
+                if let (Some(s), Some(p)) = (spid, pib.filter(|p| *p > 0)) {
+                    out.insert(s, (p - 1, cropped));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Drawings {
+    fn read<'d>(main: &[u8], part: &dyn Fn(usize) -> &'d [u8], stories: [u32; 2]) -> Self {
+        let mut out = Drawings::default();
+        // The anchors: positions, then 26 bytes for each.
+        for (k, i) in [40, 41].into_iter().enumerate() {
+            let plc = part(i);
+            let n = plc.len().saturating_sub(4) / 30;
+            for j in 0..n {
+                let at = (n + 1) * 4 + j * 26;
+                let int = |o: usize| u32le(plc, at + o).map(|v| v as i32);
+                if let (Some(cp), Some(spid), Some(left), Some(top), Some(right), Some(bottom)) = (
+                    u32le(plc, j * 4),
+                    u32le(plc, at),
+                    int(4),
+                    int(8),
+                    int(12),
+                    int(16),
+                ) {
+                    let flags = u16le(plc, at + 20).unwrap_or(0);
+                    out.anchors[k].insert(
+                        cp,
+                        Spa {
+                            spid,
+                            left,
+                            top,
+                            right,
+                            bottom,
+                            flags,
+                        },
+                    );
+                }
+            }
+        }
+        // The drawing group with the picture store, then each drawing
+        // with a byte saying whose it is.
+        let dgg = part(50);
+        let mut at = 0usize;
+        let mut first = true;
+        for _ in 0..64 {
+            let Some(len) = u32le(dgg, at + 4) else { break };
+            let body = dgg.get(at + 8..).unwrap_or(&[]);
+            let body = &body[..(len as usize).min(body.len())];
+            if first {
+                first = false;
+                for (_, kind, b) in records(body) {
+                    if kind != 0xf001 {
+                        continue;
+                    }
+                    for (_, kind, bse) in records(b) {
+                        if kind != 0xf007 {
+                            out.blips.push(None);
+                            continue;
+                        }
+                        let name = usize::from(bse.get(33).copied().unwrap_or(0));
+                        let size = u32le(bse, 20).unwrap_or(0) as usize;
+                        let found = bse
+                            .get(36 + name..)
+                            .filter(|b| b.len() >= 8)
+                            .and_then(|b| blip(b, 0))
+                            .or_else(|| {
+                                let at = u32le(bse, 28)? as usize;
+                                blip(main.get(at..at.checked_add(size)?)?, 0)
+                            });
+                        out.blips.push(found.map(Rc::from));
+                    }
+                }
+                at = at.saturating_add(8).saturating_add(len as usize);
+            } else {
+                let whose = usize::from(dgg.get(at.wrapping_sub(1)).copied().unwrap_or(0).min(1));
+                shapes(
+                    dgg.get(at..at.saturating_add(8).saturating_add(len as usize))
+                        .unwrap_or(&[]),
+                    0,
+                    &mut out.shapes[whose],
+                );
+                at = at.saturating_add(8).saturating_add(len as usize);
+            }
+            // The next drawing's owner byte.
+            at = at.saturating_add(1);
+            if at >= dgg.len() {
+                break;
+            }
+        }
+        // The text box stories: positions, then 22 bytes for each, whose
+        // shape id is at 14.
+        for (k, i) in [56, 58].into_iter().enumerate() {
+            let plc = part(i);
+            let n = plc.len().saturating_sub(4) / 26;
+            for j in 0..n {
+                let (Some(a), Some(b), Some(lid)) = (
+                    u32le(plc, j * 4),
+                    u32le(plc, j * 4 + 4),
+                    u32le(plc, (n + 1) * 4 + j * 22 + 14),
+                ) else {
+                    break;
+                };
+                if b > a {
+                    let base = stories[k];
+                    out.boxes[k].insert(lid, (base.saturating_add(a), base.saturating_add(b)));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The first picture in a drawing's records.
@@ -1337,7 +1621,9 @@ pub fn read(d: &[u8]) -> Result<Doc, String> {
 
     // Where the notes' marks are, and the text of each.
     let (text, ftn, hdd) = (ccp(0), ccp(1), ccp(2));
-    let note_start = [text, text + ftn + hdd + ccp(3) + ccp(4)];
+    // Counts from the file are each below 2^31, but their sums need not be.
+    let sum = |parts: &[u32]| parts.iter().fold(0u32, |a, b| a.saturating_add(*b));
+    let note_start = [text, sum(&[text, ftn, hdd, ccp(3), ccp(4)])];
     let mut notes = HashMap::new();
     for (k, (refs, txt)) in [(2, 3), (46, 47)].into_iter().enumerate() {
         let (refs, txt) = (part(refs), part(txt));
@@ -1358,7 +1644,8 @@ pub fn read(d: &[u8]) -> Result<Doc, String> {
     let even_odd = dop.first().is_some_and(|b| b & 1 != 0);
     let tab = u16le(dop, 10).map_or(36.0, |v| f64::from(v) / 20.0);
     let (chpx, papx) = (fkps(&main, part(12), false), fkps(&main, part(13), true));
-    let drawn = ccp(6) > 0 || ccp(7) > 0;
+    let txbx = sum(&[text, ftn, hdd, ccp(3), ccp(4), ccp(5)]);
+    let drawings = Drawings::read(&main, &part, [txbx, txbx.saturating_add(ccp(6))]);
     let mut r = Reader {
         data,
         pieces,
@@ -1376,6 +1663,11 @@ pub fn read(d: &[u8]) -> Result<Doc, String> {
         end_count: 0,
         mark: None,
         depth: 0,
+        drawings,
+        stories: [text, ftn, hdd],
+        margin: (72.0, 90.0),
+        boxes_done: std::collections::HashSet::new(),
+        boxes: Vec::new(),
         doc: Doc {
             default_tab: tab,
             even_odd,
@@ -1383,9 +1675,6 @@ pub fn read(d: &[u8]) -> Result<Doc, String> {
         },
         main,
     };
-    if drawn {
-        r.doc.warn("Drawings and text boxes were left out.");
-    }
 
     let n = sed.len().saturating_sub(4) / 16;
     let mut sections: Vec<Section> = Vec::new();
@@ -1401,6 +1690,7 @@ pub fn read(d: &[u8]) -> Result<Doc, String> {
             }
         }
         let mut s = r.section(&sepx);
+        r.margin = (s.margin[0], s.margin[1]);
         // The character that ends a section is the break, not a page's.
         let last = i + 1 == n.max(1);
         let cut = !last && b > a && r.unit(b - 1) == Some(0x0c);
@@ -1436,10 +1726,10 @@ pub fn read(d: &[u8]) -> Result<Doc, String> {
             let (Some(a), Some(b)) = (u32le(&hdds, at), u32le(&hdds, at + 4)) else {
                 break;
             };
-            let base = text + ftn;
+            let base = text.saturating_add(ftn);
             if b > a && b <= hdd {
                 // Each story has a paragraph mark more, as a guard.
-                let mut blocks = r.blocks(base + a, base + b)?;
+                let mut blocks = r.blocks(base.saturating_add(a), base.saturating_add(b))?;
                 if blocks.len() > 1 {
                     blocks.pop();
                 }

@@ -1,6 +1,7 @@
 //! Each format from a file made here, read back from the PDF.
 //!
-//! With `ATELIER_CONVERT_KEEP` set to a folder, the PDFs are left there.
+//! With `ATELIER_CONVERT_KEEP` set to a folder, the PDFs are left there,
+//! each beside the document it was made from (`name.pdf.input`).
 
 use atelier_convert::to_pdf;
 use atelier_render::extract_text;
@@ -50,7 +51,10 @@ fn zip(parts: &[(&str, &[u8])]) -> Vec<u8> {
 fn pages(name: &str, data: &[u8]) -> (Vec<String>, Vec<String>) {
     let pdf = to_pdf(data).unwrap_or_else(|e| panic!("{name}: {e}"));
     if let Ok(dir) = std::env::var("ATELIER_CONVERT_KEEP") {
-        std::fs::write(std::path::Path::new(&dir).join(name), &pdf.bytes).unwrap();
+        let dir = std::path::Path::new(&dir);
+        std::fs::write(dir.join(name), &pdf.bytes).unwrap();
+        // The document too, to start fuzzing from.
+        std::fs::write(dir.join(format!("{name}.input")), data).unwrap();
     }
     let doc = Document::open(pdf.bytes).unwrap();
     let pages = doc.pages().unwrap();
@@ -223,7 +227,17 @@ fn rtf() -> Vec<u8> {
 
 /// A compound file with a two-paragraph, one-table document.
 fn doc() -> Vec<u8> {
-    let text = "Doc hello bold caf\u{e9}\rc1\u{7}c2\u{7}\u{7}Last line\u{c}Page two\r";
+    doc_with(false)
+}
+
+/// The same, with a floating picture anchored at the end of its last line
+/// when `picture` is set: an anchor, a drawing and a picture store.
+fn doc_with(picture: bool) -> Vec<u8> {
+    let text = if picture {
+        "Doc hello bold caf\u{e9}\rc1\u{7}c2\u{7}\u{7}Last line\u{8}\u{c}Page two\r"
+    } else {
+        "Doc hello bold caf\u{e9}\rc1\u{7}c2\u{7}\u{7}Last line\u{c}Page two\r"
+    };
     let units: Vec<u8> = text.chars().map(|c| c as u8).collect();
     let n = units.len() as u32;
     let mut main = vec![0u8; 8192];
@@ -235,15 +249,27 @@ fn doc() -> Vec<u8> {
     let base = 1024u32;
     put(&mut main, base as usize, &units);
 
-    // Characters: "bold" is bold.
+    // Characters: "bold" is bold, and an anchor is a special character.
     let b = text.find("bold").unwrap() as u32;
     let chp = 2048;
-    for (i, v) in [0, b, b + 4, n].into_iter().enumerate() {
+    // Counted in characters, as the file counts them, not UTF-8 bytes.
+    let anchor = text.chars().position(|c| c == '\u{8}').map(|x| x as u32);
+    let mut fcs = vec![0, b, b + 4];
+    if let Some(x) = anchor {
+        fcs.extend([x, x + 1]);
+    }
+    fcs.push(n);
+    let crun = fcs.len() - 1;
+    for (i, v) in fcs.iter().enumerate() {
         put(&mut main, chp + i * 4, &le32(base + v));
     }
-    main[chp + 16 + 1] = 100;
+    main[chp + (crun + 1) * 4 + 1] = 100;
     put(&mut main, chp + 200, &[3, 0x35, 0x08, 1]);
-    main[chp + 511] = 3;
+    if anchor.is_some() {
+        main[chp + (crun + 1) * 4 + 3] = 110;
+        put(&mut main, chp + 220, &[3, 0x55, 0x08, 1]);
+    }
+    main[chp + 511] = crun as u8;
 
     // Paragraphs, by where each ends.
     let mut ends = vec![0u32];
@@ -299,6 +325,48 @@ fn doc() -> Vec<u8> {
     clx.extend(le32(0x4000_0000 | (base * 2)));
     clx.extend([0, 0]);
     part(&mut main, 33, &clx);
+    if let Some(x) = anchor {
+        // The anchor: its position, then the shape's box in twips, in front
+        // of the text and measured from the page.
+        let mut spa = [le32(x), le32(n)].concat();
+        spa.extend(le32(1025));
+        for v in [1440u32, 1440, 2880, 2880] {
+            spa.extend(le32(v));
+        }
+        spa.extend(le16((1 << 1) | (1 << 3) | (3 << 5)));
+        spa.extend(le32(0));
+        part(&mut main, 40, &spa);
+        // The drawing group: a store holding the PNG, then the drawing
+        // with the shape that shows it.
+        let record = |inst: u16, kind: u16, body: &[u8]| {
+            let container = matches!(kind, 0xf000..=0xf004);
+            let head = inst << 4 | if container { 0xf } else { 0 };
+            [&le16(head)[..], &le16(kind), &le32(body.len() as u32), body].concat()
+        };
+        let mut blip = vec![0u8; 17];
+        blip.extend(png());
+        let blip = record(0x6e0, 0xf01e, &blip);
+        let mut bse = vec![6u8, 4];
+        bse.extend([0; 16]);
+        bse.extend(le16(0xff));
+        bse.extend(le32(blip.len() as u32));
+        bse.extend(le32(1));
+        bse.extend(le32(0));
+        bse.extend([0, 0, 0, 0]);
+        bse.extend(&blip);
+        let store = record(1, 0xf001, &record(6, 0xf007, &bse));
+        let mut dgg = record(0, 0xf000, &store);
+        let fsp = [le32(1025), le32(0xa00)].concat();
+        let opt = [&le16(0x4104)[..], &le32(1)].concat();
+        let shape = record(
+            0,
+            0xf004,
+            &[record(0, 0xf00a, &fsp), record(1, 0xf00b, &opt)].concat(),
+        );
+        dgg.push(0);
+        dgg.extend(record(0, 0xf002, &record(0, 0xf003, &shape)));
+        part(&mut main, 50, &dgg);
+    }
 
     // Sector 0 is the FAT, 1 the directory, then the two streams.
     let mut fat = vec![0xffff_fffd, 0xffff_fffe];
@@ -514,4 +582,111 @@ fn damage_is_survived() {
             assert!(r.is_ok(), "{name} round {round} faulted");
         }
     }
+}
+
+#[test]
+fn reads_a_floating_picture_in_doc() {
+    let pdf = to_pdf(&doc_with(true)).unwrap();
+    assert!(
+        pdf.bytes.windows(6).any(|w| w == b"/Image"),
+        "no picture in the PDF: {:?}",
+        pdf.warnings
+    );
+    assert!(
+        !pdf.warnings.iter().any(|w| w.contains("left out")),
+        "{:?}",
+        pdf.warnings
+    );
+    let (p, _) = pages("doc-picture.pdf", &doc_with(true));
+    has(&p[0], &["Last line"]);
+}
+
+/// A .docx of just a body, with any other parts and relationships.
+fn docx_body(body: &str, parts: &[(&str, &[u8])], rels: &str) -> Vec<u8> {
+    let root = r#"<Relationships><Relationship Id="r1" Type="http://x/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let rels = format!("<Relationships>{rels}</Relationships>");
+    let doc = format!("<w:document {W}><w:body>{body}</w:body></w:document>");
+    let mut all: Vec<(&str, &[u8])> = vec![
+        ("_rels/.rels", root.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/document.xml", doc.as_bytes()),
+    ];
+    all.extend_from_slice(parts);
+    zip(&all)
+}
+
+/// Rust reads "NaN" and "inf" as numbers; a file that says them gets a
+/// document laid out within Word's limits, not one that never ends.
+#[test]
+fn lengths_that_are_not_numbers_are_held_in_bounds() {
+    let p = |rpr: &str, ppr: &str, t: &str| {
+        format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:rPr>{rpr}</w:rPr><w:t>{t}</w:t></w:r></w:p>")
+    };
+    let body = [
+        p(r#"<w:sz w:val="NaN"/>"#, "", "nan size"),
+        p(r#"<w:sz w:val="inf"/>"#, "", "inf size"),
+        p(r#"<w:sz w:val="999999999"/>"#, "", "huge size"),
+        p(
+            r#"<w:spacing w:val="NaN"/>"#,
+            r#"<w:ind w:left="NaN" w:hanging="inf"/>"#,
+            "nan indent",
+        ),
+        p("", r#"<w:spacing w:line="NaN" w:before="inf"/>"#, "nan leading"),
+        r#"<w:sectPr><w:pgSz w:w="NaN" w:h="2147483647"/><w:pgMar w:top="inf" w:left="99999999"/></w:sectPr>"#.into(),
+    ]
+    .concat();
+    let (p, _) = pages("numbers.pdf", &docx_body(&body, &[], ""));
+    let all = p.join(" ");
+    // Type at Word's largest size sets a letter or two to a line.
+    let joined = all.replace(' ', "");
+    has(
+        &joined,
+        &["nansize", "infsize", "hugesize", "nanindent", "nanleading"],
+    );
+    assert!(p.len() < 20, "{} pages", p.len());
+}
+
+#[test]
+fn notes_inside_notes_are_ignored() {
+    let notes = format!(
+        r#"<w:footnotes {W}><w:footnote w:id="1"><w:p><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t>self note</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let body = r#"<w:p><w:r><w:t>body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#;
+    let rels = r#"<Relationship Id="f" Type="http://x/footnotes" Target="footnotes.xml"/>"#;
+    let data = docx_body(body, &[("word/footnotes.xml", notes.as_bytes())], rels);
+    let (p, _) = pages("notes.pdf", &data);
+    has(&p[0], &["body", "self note"]);
+}
+
+/// An OpenDocument text of just a body.
+fn odt_body(body: &str) -> Vec<u8> {
+    let content = format!(
+        r#"<o:document-content><o:automatic-styles/><o:body><o:text>{body}</o:text></o:body></o:document-content>"#
+    );
+    zip(&[
+        ("mimetype", b"application/vnd.oasis.opendocument.text"),
+        ("content.xml", content.as_bytes()),
+    ])
+}
+
+#[test]
+fn lists_deeper_than_ten_levels_are_drawn() {
+    let mut body = String::new();
+    for i in 0..15 {
+        body.push_str(&format!("<t:list><t:list-item><t:p>level {i}</t:p>"));
+    }
+    body.push_str(&"</t:list-item></t:list>".repeat(15));
+    let (p, _) = pages("deep-list.pdf", &odt_body(&body));
+    has(&p[0], &["level 0", "level 9", "level 14"]);
+}
+
+#[test]
+fn repeat_counts_cannot_ask_for_millions_of_cells() {
+    let body = r#"<tb:table><tb:table-column tb:number-columns-repeated="2147483647"/><tb:table-row tb:number-rows-repeated="1000000000"><tb:table-cell tb:number-columns-repeated="1000000000"><t:p>x</t:p></tb:table-cell></tb:table-row></tb:table><t:p>after the table</t:p>"#;
+    let pdf = to_pdf(&odt_body(body)).unwrap();
+    assert!(
+        pdf.warnings.iter().any(|w| w.contains("cut short")),
+        "{:?}",
+        pdf.warnings
+    );
 }

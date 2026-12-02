@@ -4,7 +4,9 @@ use atelier_filters::{Predictor, apply_predictor, inflate_limited};
 
 use crate::zip::{u16le, u32le};
 
-const MAX_PIXELS: usize = 100_000_000;
+/// A decoded picture this large takes about 450 MB on its way into the PDF;
+/// photos, as JPEG, are not decoded and are not held to it.
+const MAX_PIXELS: usize = 50_000_000;
 
 pub struct Picture {
     pub width: usize,
@@ -26,6 +28,25 @@ fn be16(d: &[u8], i: usize) -> Option<usize> {
     Some(usize::from(u16::from_be_bytes(
         d.get(i..i.checked_add(2)?)?.try_into().ok()?,
     )))
+}
+
+/// About how many bytes a picture takes once read, from its header alone,
+/// so that one too large for what is left is passed over unread.
+pub fn read_size(d: &[u8]) -> usize {
+    let pixels = match d {
+        [0x89, b'P', b'N', b'G', ..] => be32(d, 16)
+            .zip(be32(d, 20))
+            .map(|(w, h)| w.saturating_mul(h)),
+        [b'G', b'I', b'F', ..] => u16le(d, 6)
+            .zip(u16le(d, 8))
+            .map(|(w, h)| usize::from(w) * usize::from(h)),
+        [b'B', b'M', ..] => u32le(d, 18)
+            .zip(u32le(d, 22))
+            .map(|(w, h)| (w as usize).saturating_mul((h as i32).unsigned_abs() as usize)),
+        _ => None,
+    };
+    // The picture and its clearness, as kept for the PDF.
+    pixels.map_or(d.len(), |p| p.saturating_mul(4))
 }
 
 pub fn read(d: &[u8]) -> Option<Picture> {
@@ -265,6 +286,9 @@ fn gif(d: &[u8]) -> Option<Picture> {
     }
     let n = |i: usize| u16le(d, at + i).map(usize::from);
     let (x0, y0, iw, ih) = (n(1)?, n(3)?, n(5)?, n(7)?);
+    if iw.checked_mul(ih)? > MAX_PIXELS {
+        return None;
+    }
     let f = *d.get(at + 9)?;
     at += 10;
     if size(f) > 0 {
@@ -368,7 +392,11 @@ pub fn bmp(d: &[u8], at: usize) -> Option<Picture> {
         return None;
     }
     let palette = d.get(head..)?;
-    let row = (w * bits).div_ceil(32) * 4;
+    let row = w.checked_mul(bits)?.div_ceil(32) * 4;
+    // All the rows must be there before room is made for them.
+    if at.checked_add(row.checked_mul(h)?)? > d.len() {
+        return None;
+    }
     let mut rgba = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         let y = if tall > 0 { h - 1 - y } else { y };

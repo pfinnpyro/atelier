@@ -715,6 +715,23 @@ impl<'a> Reader<'a> {
         c: &Rc<Char>,
         out: &mut Vec<Inline>,
     ) -> Result<(), String> {
+        // Notes hold no notes of their own, in Word and here.
+        if self.mark.is_some() {
+            return Ok(());
+        }
+        // A note referred to again is the one already read.
+        let key = format!("{}{id}", if end { "e" } else { "f" });
+        if let Some(&i) = self.footnotes.get(&key) {
+            if end {
+                let mut s = (**c).clone();
+                s.rise = 1;
+                out.push(Inline::Text(number(i, 2), Rc::new(s)));
+            } else {
+                self.note_count += 1;
+                out.push(Inline::Note(self.note_count.to_string(), i, c.clone()));
+            }
+            return Ok(());
+        }
         let root = if end {
             self.endnotes
         } else {
@@ -747,6 +764,7 @@ impl<'a> Reader<'a> {
         self.table_props = props;
         self.rels = saved;
         if end {
+            self.footnotes.insert(key, self.end_count);
             self.end_blocks.extend(blocks);
             let mut s = (**c).clone();
             s.rise = 1;
@@ -754,7 +772,7 @@ impl<'a> Reader<'a> {
         } else {
             let i = self.doc.notes.len();
             self.doc.notes.push(blocks);
-            self.footnotes.insert(id.to_owned(), i);
+            self.footnotes.insert(key, i);
             out.push(Inline::Note(mark, i, c.clone()));
         }
         Ok(())
