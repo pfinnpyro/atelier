@@ -70,6 +70,13 @@ Usage:
                                            or both; other viewers see a cover page
   atelier unprotect <file.pdf> -o <out.pdf>
                                            save the PDF inside a protected file
+  atelier convert <file.docx|folder>... [-o <folder>] [--recursive] [--overwrite]
+                                           turn Word documents (.docx, .doc, .docm,
+                                           .dotx, .rtf, .odt) into PDFs, beside the
+                                           originals or in -o; a folder converts the
+                                           Word files in it (--recursive: and in its
+                                           subfolders). Existing PDFs are kept unless
+                                           --overwrite. Needs LibreOffice installed
 
 Every command takes --password <pw> for files with PDF's own encryption, and
 --key <key.asc> or --passphrase <pw> for files protected with OpenPGP.";
@@ -100,6 +107,9 @@ fn run(args: &[String]) -> Result<(), String> {
         return Err(format!("missing arguments\n\n{USAGE}"));
     };
     let mut out = std::io::stdout().lock();
+    if command == "convert" {
+        return convert(&args[1..], &mut out);
+    }
     if command == "keygen" {
         return keygen(path, &args[2..], &mut out);
     }
@@ -219,6 +229,63 @@ fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+fn convert(args: &[String], out: &mut Out) -> Result<(), String> {
+    use atelier_convert::Outcome;
+    let mut inputs = Vec::new();
+    let mut out_dir = None;
+    let mut recursive = false;
+    let mut overwrite = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" => {
+                i += 1;
+                out_dir = Some(std::path::PathBuf::from(
+                    args.get(i).ok_or("-o needs a folder")?,
+                ));
+            }
+            "-r" | "--recursive" => recursive = true,
+            "--overwrite" => overwrite = true,
+            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
+            input => inputs.push(std::path::PathBuf::from(input)),
+        }
+        i += 1;
+    }
+    let jobs = atelier_convert::plan(&inputs, out_dir.as_deref(), recursive)?;
+    if jobs.is_empty() {
+        return Err("no Word documents found".into());
+    }
+    let converter = atelier_convert::Converter::new()?;
+    let mut failed = 0;
+    converter.run(&jobs, overwrite, |job, outcome| {
+        let from = job.input.display();
+        let to = job.output.display();
+        let line = match outcome {
+            Outcome::Converted => format!("converted {from} -> {to}"),
+            Outcome::Exists => {
+                format!("skipped {from}: {to} already exists (--overwrite to replace it)")
+            }
+            Outcome::SameOutput(by) => {
+                failed += 1;
+                format!(
+                    "skipped {from}: {to} is made from {} in this run",
+                    by.display()
+                )
+            }
+            Outcome::Failed(e) => {
+                failed += 1;
+                format!("failed {from}: {e}")
+            }
+        };
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    });
+    match failed {
+        0 => Ok(()),
+        n => Err(format!("{n} of {} files were not converted", jobs.len())),
+    }
 }
 
 fn keygen(name: &str, args: &[String], out: &mut Out) -> Result<(), String> {

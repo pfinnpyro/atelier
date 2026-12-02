@@ -22,3 +22,5 @@ This preview adds an on-page document editor and spreadsheet-style tables.
 - Pending redactions stay with their tabs and require confirmation before discard. Search for text across pages or start a redaction from the selection or image context menu. The image menu can also copy an image or save it as PNG.
 
 This build is for the Preview update channel. The macOS package is ad-hoc signed, and the Windows executables are unsigned.
+
+This preview also includes the [1.2.3 beta 3 changes](https://github.com/pfinnpyro/atelier/releases/tag/v1.2.3-beta.3), including Word-to-PDF conversion through LibreOffice, PDF comparison, navigation and page organizer tools, scan cleanup, and the Atelier .NET bindings.

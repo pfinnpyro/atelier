@@ -629,7 +629,9 @@ impl Viewer {
 
     /// Takes back the newest mark (Ctrl+Z), or the line just drawn.
     pub(super) fn undo_mark(&mut self) {
-        if self.annotate.strokes.is_empty() && self.undo_revision() {
+        if self.annotate.strokes.is_empty()
+            && (self.apply_edit_history(false) || self.undo_revision())
+        {
             return;
         }
         let a = &mut self.annotate;
@@ -1298,7 +1300,9 @@ impl Viewer {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z)) {
-            self.redo_revision();
+            if !self.apply_edit_history(true) {
+                self.redo_revision();
+            }
         } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
             self.undo_mark();
         }

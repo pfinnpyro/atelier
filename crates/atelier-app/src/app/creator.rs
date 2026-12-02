@@ -330,6 +330,7 @@ impl Viewer {
         layout.set_facing_pages(open.layout.facing_pages());
         open.layout = layout;
         open.session = atelier_form::Session::new(doc.clone());
+        open.edits = super::pages::EditJournal::new(&open.session);
         open.doc = doc;
         open.new_pdf = true;
         open.guides = Guides::read(&open.doc);

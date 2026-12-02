@@ -881,6 +881,8 @@ impl Viewer {
                 canvas.zoom = open.layout.zoom() as f32;
                 self.organize = Default::default();
                 self.annotate.reset();
+                self.geometry = Default::default();
+                self.scan_cleanup = None;
                 self.close_detect();
                 self.discard_redaction();
                 self.selection = None;

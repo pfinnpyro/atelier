@@ -14,6 +14,8 @@ pub enum Command {
     EditPdfLayout,
     EditPdfCanvas,
     Open,
+    ConvertWord,
+    ConvertWordFolder,
     OpenRecent(usize),
     ClearRecent,
     #[cfg(windows)]
@@ -42,6 +44,11 @@ pub enum Command {
     Rectangle,
     Ellipse,
     TextBox,
+    DrawRectangle,
+    DrawEllipse,
+    DrawArrow,
+    DrawTextBox,
+    EditAnnotationGeometry,
     InkSignature,
     BackInk,
     DetectFields,
@@ -58,6 +65,8 @@ pub enum Command {
     FitWidth,
     FitPage,
     SideBySide,
+    ComparePdfs,
+    EditNavigation,
     RedactCopy,
     Organize,
     PreviousPage,
@@ -106,6 +115,8 @@ impl Command {
                 | Quit
                 | NewPdf
                 | Open
+                | ConvertWord
+                | ConvertWordFolder
                 | OpenRecent(_)
                 | ClearRecent
                 | ReopenClosedTab
@@ -153,8 +164,18 @@ const MARK: &[Entry] = &[
     Check(C::Rectangle, "Rectangle", ""),
     Check(C::Ellipse, "Ellipse", ""),
     Check(C::TextBox, "Text Box", ""),
+    Item(C::DrawRectangle, "Draw Rectangle", ""),
+    Item(C::DrawEllipse, "Draw Ellipse", ""),
+    Item(C::DrawArrow, "Draw Arrow", ""),
+    Item(C::DrawTextBox, "Draw Text Box", ""),
+    Item(C::EditAnnotationGeometry, "Move and Resize Annotations", ""),
     Check(C::InkSignature, "Ink Signature…", ""),
     Item(C::BackInk, "Back Ink with a Certificate…", ""),
+];
+
+const CONVERT: &[Entry] = &[
+    Item(C::ConvertWord, "Word Files…", ""),
+    Item(C::ConvertWordFolder, "Folder of Word Files…", ""),
 ];
 
 /// The menus, in menu-bar order. The Mac adds its own application and
@@ -168,6 +189,7 @@ pub const MENUS: &[MenuDef] = &[
             Item(C::EditPdfCanvas, "Edit Document", ""),
             Item(C::Open, "Open…", "Mod+O"),
             Recent,
+            Sub("Convert Word to PDF", CONVERT),
             #[cfg(windows)]
             Item(C::ShowInExplorer, "Show in File Explorer", ""),
             Separator,
@@ -176,6 +198,8 @@ pub const MENUS: &[MenuDef] = &[
             Item(C::Save, "Save", "Mod+S"),
             Item(C::SaveAs, "Save As…", "Mod+Shift+S"),
             Item(C::SaveCopy, "Save a Copy…", ""),
+            Item(C::ComparePdfs, "Compare with PDF…", ""),
+            Item(C::EditNavigation, "Page Labels and Bookmarks…", ""),
             Item(C::RedactCopy, "Secure Redaction…", ""),
             Separator,
             Item(C::Encrypt, "Encrypt a Copy…", ""),

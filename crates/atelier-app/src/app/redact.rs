@@ -467,6 +467,9 @@ impl Viewer {
             self.toggle_page_grid();
         }
         self.set_tool(super::annotate::Tool::Select);
+        self.scan_cleanup = None;
+        self.geometry = Default::default();
+        self.close_detect();
         self.selection = None;
         self.selecting = false;
         self.redaction = Some(Redaction {

@@ -11,6 +11,7 @@ atelier-filters.workspace = true
 atelier-raster.workspace = true
 atelier-render.workspace = true
 atelier-syntax.workspace = true
+atelier-view.workspace = true
 
 [lints]
 workspace = true

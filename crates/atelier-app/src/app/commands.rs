@@ -55,6 +55,12 @@ impl Viewer {
                     | Command::Rectangle
                     | Command::Ellipse
                     | Command::TextBox
+                    | Command::DrawRectangle
+                    | Command::DrawEllipse
+                    | Command::DrawArrow
+                    | Command::DrawTextBox
+                    | Command::EditAnnotationGeometry
+                    | Command::EditNavigation
                     | Command::DetectFields
                     | Command::Organize
                     | Command::SideBySide
@@ -82,6 +88,15 @@ impl Viewer {
             Command::EditPdfLayout => self.can_edit_project(),
             Command::LayoutGuides => self.open.as_ref().is_some_and(|o| o.guides.is_some()),
             Command::RedactCopy => self.redaction.is_none() && open,
+            Command::ComparePdfs => open,
+            Command::EditNavigation => open,
+            Command::DrawRectangle
+            | Command::DrawEllipse
+            | Command::DrawArrow
+            | Command::DrawTextBox
+            | Command::EditAnnotationGeometry => {
+                self.redaction.is_none() && open && !self.organize.grid
+            }
             Command::PreviousTab | Command::NextTab => self.tabs.len() > 1,
             Command::ClearRecent => !self.recent.files.is_empty(),
             Command::ReopenClosedTab => !self.closed_tabs.is_empty(),
@@ -150,6 +165,8 @@ impl Viewer {
                 }
             }
             Command::Open => self.pick_file(),
+            Command::ConvertWord => self.convert_word(false),
+            Command::ConvertWordFolder => self.convert_word(true),
             Command::OpenRecent(i) => {
                 if let Some(path) = self.recent.files.get(i).cloned() {
                     self.open_recent(&path);
@@ -197,6 +214,15 @@ impl Viewer {
             Command::Rectangle => pick_tool(self, Tool::Box(super::annotate::BoxTool::Rectangle)),
             Command::Ellipse => pick_tool(self, Tool::Box(super::annotate::BoxTool::Ellipse)),
             Command::TextBox => pick_tool(self, Tool::Box(super::annotate::BoxTool::Text)),
+            Command::DrawRectangle => {
+                self.begin_geometry(super::annotation_geometry::Tool::Rectangle)
+            }
+            Command::DrawEllipse => self.begin_geometry(super::annotation_geometry::Tool::Ellipse),
+            Command::DrawArrow => self.begin_geometry(super::annotation_geometry::Tool::Arrow),
+            Command::DrawTextBox => self.begin_geometry(super::annotation_geometry::Tool::Text),
+            Command::EditAnnotationGeometry => {
+                self.begin_geometry(super::annotation_geometry::Tool::Edit)
+            }
             Command::InkSignature => pick_tool(self, Tool::Sign),
             Command::DetectFields => {
                 if self.reviewing_fields() {
@@ -226,6 +252,8 @@ impl Viewer {
                 self.apply_fit();
             }
             Command::SideBySide => self.toggle_facing(),
+            Command::ComparePdfs => self.start_compare(),
+            Command::EditNavigation => self.open_navigation(),
             Command::RedactCopy => self.open_redaction(),
             Command::Organize => self.toggle_page_grid(),
             Command::PreviousPage => self.go_to_page(page.saturating_sub(1)),

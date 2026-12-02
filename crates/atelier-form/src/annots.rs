@@ -2,7 +2,7 @@
 //! notes) and ink (freehand drawing and signatures). Each is written with
 //! its own appearance stream, so every PDF app draws it the same way.
 
-use atelier_raster::Point;
+use atelier_raster::{Point, Transform};
 use atelier_render::TextGlyph;
 use atelier_syntax::{Dict, Name, ObjRef, Object, PdfString, Result, Stream, Update};
 
@@ -28,6 +28,14 @@ pub enum BoxContent {
 
 /// What an annotation marks.
 #[derive(Debug, Clone, PartialEq)]
+pub enum Graphic {
+    Rectangle,
+    Ellipse,
+    Arrow,
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Markup {
     /// Boxes over text, each bottom left, bottom right, top right, top
     /// left in user space.
@@ -52,6 +60,12 @@ pub enum Markup {
     /// Freehand lines, `width` points wide.
     Ink {
         strokes: Vec<Vec<Point>>,
+        width: f64,
+    },
+    Graphic {
+        kind: Graphic,
+        from: Point,
+        to: Point,
         width: f64,
     },
 }
@@ -109,8 +123,66 @@ impl NewAnnot {
             Markup::Ink { strokes, width } => {
                 grow(&mut strokes.iter().flatten().copied(), width / 2.0 + 1.0)
             }
+            Markup::Graphic {
+                kind,
+                from,
+                to,
+                width,
+            } => {
+                let mut points = vec![*from, *to];
+                if matches!(kind, Graphic::Arrow) {
+                    points.extend(arrow_head(*from, *to, *width));
+                }
+                grow(&mut points.into_iter(), width / 2.0 + 1.0)
+            }
         }
     }
+
+    pub(crate) fn transform(&mut self, transform: Transform) {
+        let point = |p: &mut Point| *p = transform.apply(*p);
+        match &mut self.markup {
+            Markup::Highlight { quads }
+            | Markup::TextLine { quads, .. }
+            | Markup::Comment { quads, .. } => quads.iter_mut().flatten().for_each(point),
+            Markup::Note { at, .. } => point(at),
+            Markup::Ink { strokes, width } => {
+                strokes.iter_mut().flatten().for_each(point);
+                *width *= transform.determinant().abs().sqrt();
+            }
+            Markup::Box { bounds, .. } => {
+                let [left, bottom, right, top] = *bounds;
+                let corners = [
+                    Point::new(left, bottom),
+                    Point::new(left, top),
+                    Point::new(right, bottom),
+                    Point::new(right, top),
+                ]
+                .map(|p| transform.apply(p));
+                let [first, remaining @ ..] = corners;
+                *bounds = remaining
+                    .iter()
+                    .fold([first.x, first.y, first.x, first.y], |b, p| {
+                        [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)]
+                    });
+            }
+            Markup::Graphic {
+                from, to, width, ..
+            } => {
+                point(from);
+                point(to);
+                *width *= transform.determinant().abs().sqrt();
+            }
+        }
+    }
+}
+
+fn arrow_head(from: Point, to: Point, width: f64) -> [Point; 2] {
+    let delta = to - from;
+    let along = delta.normalize();
+    let length = (width * 5.0).max(7.0).min(delta.length() * 0.5);
+    let base = to - along * length;
+    let sideways = along.perp() * (length * 0.45);
+    [base + sideways, base - sideways]
 }
 
 /// Joins the glyphs of a selection into one box per line of text.
@@ -361,6 +433,116 @@ fn appearance(doc: &atelier_syntax::Document, a: &NewAnnot) -> (Vec<u8>, Dict) {
                 ops.push_str("S\n");
             }
         }
+        Markup::Graphic {
+            kind,
+            from,
+            to,
+            width,
+        } => {
+            let (x, y) = (from.x.min(to.x), from.y.min(to.y));
+            let (w, h) = ((from.x - to.x).abs(), (from.y - to.y).abs());
+            ops.push_str(&format!(
+                "{r} {g} {b} RG {r} {g} {b} rg {} w 1 j\n",
+                num(*width)
+            ));
+            match kind {
+                Graphic::Rectangle => ops.push_str(&format!(
+                    "{} {} {} {} re S\n",
+                    num(x),
+                    num(y),
+                    num(w),
+                    num(h)
+                )),
+                Graphic::Ellipse => {
+                    let (cx, cy, rx, ry) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+                    let cardinal = [
+                        Point::new(cx + rx, cy),
+                        Point::new(cx, cy + ry),
+                        Point::new(cx - rx, cy),
+                        Point::new(cx, cy - ry),
+                    ];
+                    let tangent = [
+                        Point::new(0.0, ry),
+                        Point::new(-rx, 0.0),
+                        Point::new(0.0, -ry),
+                        Point::new(rx, 0.0),
+                    ];
+                    ops.push_str(&format!(
+                        "{} {} m\n",
+                        num(cardinal[0].x),
+                        num(cardinal[0].y)
+                    ));
+                    for i in 0..4 {
+                        let j = (i + 1) % 4;
+                        let a = cardinal[i] + tangent[i] * 0.55228475;
+                        let b = cardinal[j] - tangent[j] * 0.55228475;
+                        let c = cardinal[j];
+                        ops.push_str(&format!(
+                            "{} {} {} {} {} {} c\n",
+                            num(a.x),
+                            num(a.y),
+                            num(b.x),
+                            num(b.y),
+                            num(c.x),
+                            num(c.y)
+                        ));
+                    }
+                    ops.push_str("h S\n");
+                }
+                Graphic::Arrow => {
+                    let [a, b] = arrow_head(*from, *to, *width);
+                    ops.push_str(&format!(
+                        "{} {} m {} {} l S\n{} {} m {} {} l {} {} l S\n",
+                        num(from.x),
+                        num(from.y),
+                        num(to.x),
+                        num(to.y),
+                        num(a.x),
+                        num(a.y),
+                        num(to.x),
+                        num(to.y),
+                        num(b.x),
+                        num(b.y)
+                    ));
+                }
+                Graphic::Text(text) => {
+                    let font = crate::appearance::fallback_font(doc);
+                    let mut fonts = Dict::new();
+                    fonts.insert(Name(font.name.clone()), font.object);
+                    resources.insert("Font", Object::Dict(fonts));
+                    let columns = (w / 7.0).max(1.0) as usize;
+                    let mut lines = Vec::new();
+                    for line in text.lines() {
+                        let chars: Vec<_> = line.chars().collect();
+                        lines.extend(
+                            chars
+                                .chunks(columns)
+                                .map(|part| part.iter().copied().collect::<String>()),
+                        );
+                    }
+                    let size = ((h - 6.0) / lines.len().max(1) as f64 / 1.2).clamp(3.0, 12.0);
+                    ops.push_str(&format!(
+                        "{} {} {} {} re S\nBT /AtelierHelv {} Tf\n",
+                        num(x),
+                        num(y),
+                        num(w),
+                        num(h),
+                        num(size)
+                    ));
+                    for (index, line) in lines.iter().enumerate() {
+                        let baseline = y + h - 3.0 - size - index as f64 * size * 1.2;
+                        let (text, _) = crate::appearance::encode_lossy(&font.font, line);
+                        ops.push_str(&format!(
+                            "1 0 0 1 {} {} Tm {} Tj\n",
+                            num(x + 3.0),
+                            num(baseline),
+                            PdfString::literal(text)
+                        ));
+                    }
+                    ops.push_str("ET\n");
+                }
+            }
+        }
     }
     (ops.into_bytes(), resources)
 }
@@ -475,6 +657,34 @@ pub(crate) fn add(update: &mut Update, page: ObjRef, a: &NewAnnot, n: usize) -> 
             let mut bs = Dict::new();
             bs.insert("W", Object::Real(*width));
             d.insert("BS", Object::Dict(bs));
+        }
+        Markup::Graphic {
+            kind,
+            from,
+            to,
+            width,
+        } => {
+            let subtype = match kind {
+                Graphic::Rectangle => "Square",
+                Graphic::Ellipse => "Circle",
+                Graphic::Arrow => "Line",
+                Graphic::Text(_) => "FreeText",
+            };
+            d.insert("Subtype", name(subtype));
+            let mut border = Dict::new();
+            border.insert("W", Object::Real(*width));
+            d.insert("BS", Object::Dict(border));
+            if matches!(kind, Graphic::Arrow) {
+                d.insert("L", rect_obj([from.x, from.y, to.x, to.y]));
+                d.insert("LE", Object::Array(vec![name("None"), name("OpenArrow")]));
+            }
+            if let Graphic::Text(text) = kind {
+                d.insert("Contents", Object::String(PdfString::from_text(text)));
+                d.insert(
+                    "DA",
+                    Object::String(PdfString::from_text("/Helv 12 Tf 0 g")),
+                );
+            }
         }
     }
     if let Some(review) = a.review() {
