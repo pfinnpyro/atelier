@@ -301,6 +301,9 @@ pub struct Viewer {
     security: security::SecurityUi,
     /// Word files being turned into PDFs.
     converting: Option<convert::Running>,
+    /// What a conversion did, shown once the PDFs it opens have loaded:
+    /// opening a file clears the notice, which would take it away unseen.
+    convert_report: Option<String>,
     /// The memory limits in force.
     budgets: crate::memory::Budgets,
     /// Files being read, and how many.
@@ -508,6 +511,7 @@ impl Viewer {
             geometry: Default::default(),
             security: security::SecurityUi::default(),
             converting: None,
+            convert_report: None,
             protect: protect::ProtectUi::default(),
             #[cfg(target_os = "macos")]
             mac: mac::Mac::default(),
@@ -598,6 +602,11 @@ impl Viewer {
                     self.reopening.remove(&request_path);
                     self.error = Some(e);
                 }
+            }
+            if self.loading == 0
+                && let Some(report) = self.convert_report.take()
+            {
+                self.notice = Some(report);
             }
         }
     }

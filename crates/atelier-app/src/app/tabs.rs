@@ -256,13 +256,21 @@ impl Viewer {
         self.unpark(target);
     }
 
-    /// Closes tab `i`, first asking about unsaved changes.
-    pub(super) fn request_close_tab(&mut self, i: usize) {
-        let dirty = match self.tabs.get(i) {
+    /// Whether tab `i` has changes not saved.
+    pub(super) fn tab_unsaved(&self, i: usize) -> bool {
+        match self.tabs.get(i) {
             Some(Some(p)) => p.has_unsaved(),
             Some(None) => self.is_dirty() || self.has_redaction_marks(),
-            None => return,
-        };
+            None => false,
+        }
+    }
+
+    /// Closes tab `i`, first asking about unsaved changes.
+    pub(super) fn request_close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        let dirty = self.tab_unsaved(i);
         if dirty {
             self.switch_to(i);
             self.confirm = Some(Pending::CloseTab);

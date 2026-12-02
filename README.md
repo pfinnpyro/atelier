@@ -288,8 +288,10 @@ and later), `.rtf` and `.odt`, going by what is in a file, not its name.
 - **Command line.** `atelier convert <file or folder>... [-o <folder>]
   [--recursive] [--overwrite]`. A folder converts the Word files in it. The PDFs
   go beside their originals or in `-o`.
-- **In the app.** *File > Convert Word to PDF* picks Word files or a folder of
-  them and opens the PDFs.
+- **In the app.** *File > Convert Word to PDF > Word Files…* converts one file
+  to a PDF saved where you choose; several files, or *Folder of Word Files…*,
+  become PDFs beside their originals. The PDFs open when they are made, and
+  the notice in the toolbar says where they went and what did not carry over.
 - **In Explorer.** The Windows installer can add *Convert to PDF with Atelier* to
   the right-click menu of Word files, and *Convert Word files to PDF with
   Atelier* to that of folders. On Windows 11 they are under *Show more options*.
