@@ -108,7 +108,7 @@ fn script_helper() {
 /// nothing (its PDF appears beside it); problems, and a finished folder,
 /// are told in a message box.
 fn convert_from_shell(inputs: Vec<PathBuf>) {
-    use atelier_convert::{Converter, plan};
+    use atelier_convert::plan;
     use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
     let tell = |level, text: &str| {
         MessageDialog::new()
@@ -129,12 +129,9 @@ fn convert_from_shell(inputs: Vec<PathBuf>) {
         Ok(jobs) => jobs,
         Err(e) => return tell(MessageLevel::Error, &e),
     };
-    let converter = match Converter::new() {
-        Ok(c) => c,
-        Err(e) => return tell(MessageLevel::Error, &e),
-    };
     let mut converted = 0;
     let mut problems = Vec::new();
+    let mut notes = Vec::new();
     for job in &jobs {
         let name = job.input.file_name().unwrap_or_default().to_string_lossy();
         let exists = job.output.exists();
@@ -152,8 +149,11 @@ fn convert_from_shell(inputs: Vec<PathBuf>) {
                 continue;
             }
         }
-        match converter.convert(&job.input, &job.output, exists) {
-            Ok(()) => converted += 1,
+        match atelier_convert::convert(&job.input, &job.output, exists) {
+            Ok(warnings) => {
+                converted += 1;
+                notes.extend(warnings.into_iter().map(|w| format!("{name}: {w}")));
+            }
             Err(e) => problems.push(format!("{name}: {e}")),
         }
     }
@@ -165,6 +165,17 @@ fn convert_from_shell(inputs: Vec<PathBuf>) {
         );
         text.push_str(&problems.join("\n"));
         tell(MessageLevel::Error, &text);
+    } else if !notes.is_empty() {
+        let more = notes.len().saturating_sub(12);
+        notes.truncate(12);
+        let mut text = format!(
+            "Converted, with differences to check:\n{}",
+            notes.join("\n")
+        );
+        if more > 0 {
+            text.push_str(&format!("\nand {more} more."));
+        }
+        tell(MessageLevel::Warning, &text);
     } else if folder {
         tell(
             MessageLevel::Info,

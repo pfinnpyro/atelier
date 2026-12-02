@@ -76,7 +76,7 @@ Usage:
                                            originals or in -o; a folder converts the
                                            Word files in it (--recursive: and in its
                                            subfolders). Existing PDFs are kept unless
-                                           --overwrite. Needs LibreOffice installed
+                                           --overwrite
 
 Every command takes --password <pw> for files with PDF's own encryption, and
 --key <key.asc> or --passphrase <pw> for files protected with OpenPGP.";
@@ -257,13 +257,18 @@ fn convert(args: &[String], out: &mut Out) -> Result<(), String> {
     if jobs.is_empty() {
         return Err("no Word documents found".into());
     }
-    let converter = atelier_convert::Converter::new()?;
     let mut failed = 0;
-    converter.run(&jobs, overwrite, |job, outcome| {
+    atelier_convert::run(&jobs, overwrite, |job, outcome| {
         let from = job.input.display();
         let to = job.output.display();
         let line = match outcome {
-            Outcome::Converted => format!("converted {from} -> {to}"),
+            Outcome::Converted(warnings) => {
+                let mut line = format!("converted {from} -> {to}");
+                for w in warnings {
+                    line.push_str(&format!("\n  note: {w}"));
+                }
+                line
+            }
             Outcome::Exists => {
                 format!("skipped {from}: {to} already exists (--overwrite to replace it)")
             }

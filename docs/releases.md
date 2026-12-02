@@ -1,21 +1,16 @@
 # Releases and GitHub updates
 
-## Preview release 1.3.0-beta.1
+## Preview release 1.3.0-beta.2
 
-The editable-document preview is tagged `v1.3.0-beta.1`.
-See the [preview notes](release-notes-1.3.0-beta.1.md) for changes.
+The preview tagged `v1.3.0-beta.2` adds Atelier's own Word to PDF conversion.
+See the [preview notes](release-notes-1.3.0-beta.2.md) for changes, and the
+[1.3.0 beta 1 notes](release-notes-1.3.0-beta.1.md) for the document editor.
 
 ## Stable release: 1.2.2
 
 The stable tag `v1.2.2` builds Atelier **1.2.2**.
 See the [1.2.2 release notes](release-notes-1.2.2.md) and
 [1.2.1 release notes](release-notes-1.2.1.md) for user-facing changes.
-
-## Preview: 1.2.3-beta.3
-
-The [1.2.3 beta 3 notes](release-notes-1.2.3-beta.3.md) describe document
-comparison, page labels and bookmarks, scan cleanup, shape markup, workspace
-restore, and Word to PDF conversion. Beta 2 was built but not published.
 
 ## Earlier preview: 1.1.0-beta.7
 

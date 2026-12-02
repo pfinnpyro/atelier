@@ -1,0 +1,1487 @@
+//! Lays a document out in pages.
+//!
+//! Everything becomes strips: a line of text, a table row. The paginator
+//! stacks strips down columns and pages, keeping together what asks to be.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::fonts::Fonts;
+use crate::image::{self, Picture};
+use crate::model::*;
+
+/// More pages than this is a damaged or hostile file.
+const MAX_PAGES: usize = 20_000;
+/// Tables inside tables deeper than this are refused.
+const MAX_NESTING: usize = 12;
+
+#[derive(Clone, Debug)]
+pub enum Op {
+    Text {
+        x: f64,
+        y: f64,
+        face: usize,
+        size: f64,
+        color: Rgb,
+        /// Each glyph and how far to move after it.
+        glyphs: Vec<(u32, f64)>,
+    },
+    Rect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        color: Rgb,
+    },
+    Image {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        id: usize,
+        /// Measured from the page instead of from here.
+        page: (bool, bool),
+    },
+    Link {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        url: Rc<str>,
+    },
+}
+
+impl Op {
+    fn shift(&mut self, dx: f64, dy: f64) {
+        match self {
+            Op::Text { x, y, .. } | Op::Rect { x, y, .. } | Op::Link { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+            Op::Image { x, y, page, .. } => {
+                if !page.0 {
+                    *x += dx;
+                }
+                if !page.1 {
+                    *y += dy;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct Strip {
+    /// Space above, dropped at the top of a page reached by overflow.
+    before: f64,
+    height: f64,
+    ops: Vec<Op>,
+    keep: bool,
+    notes: Vec<usize>,
+    break_before: Option<Break>,
+    row: Option<Box<RowStrip>>,
+}
+
+#[derive(Clone, Debug)]
+struct CellStrip {
+    x: f64,
+    w: f64,
+    strips: Vec<Strip>,
+    pad: [f64; 4],
+    borders: Borders,
+    shade: Option<Rgb>,
+    valign: VAlign,
+    /// The height of the rows a merged cell covers, with this one.
+    tall: f64,
+    merge: Merge,
+}
+
+#[derive(Clone, Debug)]
+struct RowStrip {
+    cells: Vec<CellStrip>,
+    header: bool,
+    splits: bool,
+    first: bool,
+}
+
+pub struct Page {
+    pub width: f64,
+    pub height: f64,
+    pub ops: Vec<Op>,
+}
+
+pub struct Output {
+    pub pages: Vec<Page>,
+    pub fonts: Fonts,
+    pub images: Vec<Picture>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Glyph {
+    gid: u32,
+    face: usize,
+    size: f64,
+    adv: f64,
+    c: char,
+    style: Rc<Char>,
+    note: Option<usize>,
+}
+
+#[derive(Clone)]
+enum Item {
+    Glyph(Glyph),
+    Tab(Rc<Char>),
+    Break(Break),
+    Image(usize, f64, f64),
+}
+
+struct Layout<'a> {
+    doc: &'a Doc,
+    fonts: Fonts,
+    images: Vec<Picture>,
+    seen: HashMap<*const u8, Option<usize>>,
+    warnings: Vec<String>,
+    page: usize,
+    total: usize,
+    used_total: bool,
+}
+
+fn height(strips: &[Strip]) -> f64 {
+    strips
+        .iter()
+        .enumerate()
+        .map(|(i, s)| s.height + if i > 0 { s.before } else { 0.0 })
+        .sum()
+}
+
+/// The space before the first strip counts, as in a table cell.
+fn full(strips: &[Strip]) -> f64 {
+    height(strips) + strips.first().map_or(0.0, |s| s.before)
+}
+
+fn cjk(c: char) -> bool {
+    matches!(c as u32, 0x2e80..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff | 0xff00..=0xff60 | 0x20000..=0x3ffff)
+}
+
+fn unshaped(c: char) -> bool {
+    matches!(c as u32, 0x0590..=0x08ff | 0x0900..=0x0dff | 0x0e00..=0x0eff | 0x0f00..=0x109f | 0x1780..=0x17ff | 0xfb1d..=0xfdff | 0xfe70..=0xfefe)
+}
+
+fn border_ops(b: &Borders, x: f64, y: f64, w: f64, h: f64, ops: &mut Vec<Op>) {
+    let mut line = |x, y, w, h, color| ops.push(Op::Rect { x, y, w, h, color });
+    if let Some(t) = b[0] {
+        line(x, y - t.width / 2.0, w, t.width, t.color);
+    }
+    if let Some(l) = b[1] {
+        line(x - l.width / 2.0, y, l.width, h, l.color);
+    }
+    if let Some(m) = b[2] {
+        line(x, y + h - m.width / 2.0, w, m.width, m.color);
+    }
+    if let Some(r) = b[3] {
+        line(x + w - r.width / 2.0, y, r.width, h, r.color);
+    }
+}
+
+impl Layout<'_> {
+    fn warn(&mut self, text: &str) {
+        if !self.warnings.iter().any(|w| w == text) {
+            self.warnings.push(text.to_owned());
+        }
+    }
+
+    fn picture(&mut self, data: &Rc<[u8]>) -> Option<usize> {
+        let key = data.as_ptr();
+        if let Some(hit) = self.seen.get(&key) {
+            return *hit;
+        }
+        let made = image::read(data).map(|p| {
+            self.images.push(p);
+            self.images.len() - 1
+        });
+        if made.is_none() {
+            let kind = match data.get(..4) {
+                Some([1, 0, 0, 0]) => "EMF",
+                Some([0xd7, 0xcd, 0xc6, 0x9a] | [1 | 2, 0, 9, 0]) => "WMF",
+                Some(b"II*\0" | b"MM\0*") => "TIFF",
+                _ => "unknown format",
+            };
+            self.warn(&format!(
+                "A picture ({kind}) could not be drawn; its space is empty."
+            ));
+        }
+        self.seen.insert(key, made);
+        made
+    }
+
+    fn glyphs(
+        &mut self,
+        text: &str,
+        style: &Rc<Char>,
+        note: Option<usize>,
+        out: &mut Vec<Item>,
+    ) -> Result<(), String> {
+        if style.hidden {
+            return Ok(());
+        }
+        let base = match style.rise {
+            0 => style.size,
+            _ => style.size * 0.65,
+        };
+        for c in text.chars() {
+            let (upper, small) = (
+                style.caps || style.small_caps,
+                style.small_caps && !style.caps,
+            );
+            let shrink = small && c.is_lowercase();
+            let many: Vec<char> = if upper {
+                c.to_uppercase().collect()
+            } else {
+                vec![c]
+            };
+            for c in many {
+                match c {
+                    '\t' => out.push(Item::Tab(style.clone())),
+                    '\n' => out.push(Item::Break(Break::Line)),
+                    '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{feff}' => {}
+                    c if c < ' ' => {}
+                    c => {
+                        if unshaped(c) {
+                            self.warn(
+                                "Arabic, Hebrew, Indic or Southeast Asian text is not shaped or reordered.",
+                            );
+                        }
+                        let (face, gid) =
+                            self.fonts.glyph(&style.font, style.bold, style.italic, c)?;
+                        let size = if shrink { base * 0.8 } else { base };
+                        let adv = self.fonts.faces[face].advance(gid) * size + style.spacing;
+                        out.push(Item::Glyph(Glyph {
+                            gid,
+                            face,
+                            size,
+                            adv,
+                            c,
+                            style: style.clone(),
+                            note,
+                        }));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Ascent, descent and line height of a style's own font.
+    fn metrics(&mut self, style: &Char) -> Result<(f64, f64, f64), String> {
+        let f = self.fonts.face(&style.font, style.bold, style.italic)?;
+        let f = &self.fonts.faces[f];
+        Ok((
+            f.ascent * style.size,
+            f.descent * style.size,
+            f.line * style.size,
+        ))
+    }
+
+    fn para(&mut self, p: &Para, width: f64) -> Result<Vec<Strip>, String> {
+        let mut items = Vec::new();
+        let mut floats = Vec::new();
+        if let Some(l) = &p.label {
+            self.glyphs(&l.text, &l.char, None, &mut items)?;
+            if l.tab {
+                items.push(Item::Tab(l.char.clone()));
+            } else {
+                self.glyphs(" ", &l.char, None, &mut items)?;
+            }
+        }
+        let label = items.len();
+        for run in &p.runs {
+            match run {
+                Inline::Text(t, s) => self.glyphs(t, s, None, &mut items)?,
+                Inline::Tab(s) if !s.hidden => items.push(Item::Tab(s.clone())),
+                Inline::Tab(_) => {}
+                Inline::Break(b) => items.push(Item::Break(*b)),
+                Inline::Field(f, s) => {
+                    let n = match f {
+                        Field::Page => self.page,
+                        Field::Pages => {
+                            self.used_total = true;
+                            self.total
+                        }
+                    };
+                    self.glyphs(&n.to_string(), s, None, &mut items)?;
+                }
+                Inline::Note(mark, i, s) => {
+                    let mut s = (**s).clone();
+                    s.rise = 1;
+                    self.glyphs(mark, &Rc::new(s), Some(*i), &mut items)?;
+                }
+                Inline::Image(im) => {
+                    let id = self.picture(&im.data).unwrap_or(usize::MAX);
+                    match im.place {
+                        Some(at) => floats.push((id, im, at)),
+                        None => {
+                            let room = (width - p.left - p.right).max(10.0);
+                            let k = (room / im.width.max(0.1)).min(1.0);
+                            items.push(Item::Image(id, im.width * k, im.height * k));
+                        }
+                    }
+                }
+            }
+        }
+        let mut strips = self.lines(p, &items, label, width)?;
+        for (id, im, at) in floats {
+            if id != usize::MAX {
+                strips[0].ops.push(Op::Image {
+                    x: at.x,
+                    y: at.y,
+                    w: im.width,
+                    h: im.height,
+                    id,
+                    page: (at.from_page_x, at.from_page_y),
+                });
+            }
+        }
+        let n = strips.len();
+        if p.page_break {
+            strips[0].break_before = Some(Break::Page);
+        }
+        strips[0].before += p.before;
+        for (i, s) in strips.iter_mut().enumerate() {
+            let last = i + 1 == n;
+            s.keep |= if last {
+                p.keep_next
+            } else {
+                p.keep_lines || (p.widow && (i == 0 || i + 2 == n))
+            };
+            let mut b = p.borders;
+            if i > 0 {
+                b[0] = None;
+            }
+            if !last {
+                b[2] = None;
+            }
+            let space = |b: Option<Border>| b.map_or(0.0, |b| b.space);
+            let (l, r) = (space(p.borders[1]), space(p.borders[3]));
+            let (t, m) = (space(b[0]), space(b[2]));
+            if let Some(color) = p.shade {
+                let rect = Op::Rect {
+                    x: p.left - l,
+                    y: -t,
+                    w: width - p.left - p.right + l + r,
+                    h: s.height + t + m,
+                    color,
+                };
+                s.ops.insert(0, rect);
+            }
+            let mut ops = Vec::new();
+            border_ops(
+                &b,
+                p.left - l,
+                -t,
+                width - p.left - p.right + l + r,
+                s.height + t + m,
+                &mut ops,
+            );
+            s.ops.extend(ops);
+        }
+        if let Some(b) = p.borders[0] {
+            strips[0].before += b.space + b.width;
+        }
+        if let Some(b) = p.borders[2] {
+            strips[n - 1].height += b.space + b.width;
+        }
+        Ok(strips)
+    }
+
+    fn lines(
+        &mut self,
+        p: &Para,
+        items: &[Item],
+        label: usize,
+        width: f64,
+    ) -> Result<Vec<Strip>, String> {
+        let right = (width - p.right).max(p.left + 4.0);
+        let step = if self.doc.default_tab > 1.0 {
+            self.doc.default_tab
+        } else {
+            36.0
+        };
+        let mark = self.metrics(&p.mark)?;
+        let mut strips = Vec::new();
+        let mut i = 0;
+        let mut pending = None;
+        loop {
+            let start = i;
+            let mut x = if start == 0 { p.left + p.first } else { p.left };
+            let x0 = x;
+            let mut xs: Vec<f64> = Vec::new();
+            let mut opportunity = None;
+            let mut leaders = Vec::new();
+            let mut end = None;
+            let mut after_tab = start;
+            while i < items.len() {
+                xs.push(x);
+                match &items[i] {
+                    Item::Break(_) => {
+                        end = Some(i + 1);
+                        break;
+                    }
+                    Item::Tab(style) => {
+                        let custom = p.tabs.iter().find(|t| t.at > x + 0.01).copied();
+                        // A hanging indent is itself a stop.
+                        let hang = (p.first < 0.0 || start < label) && x + 0.01 < p.left;
+                        let custom = custom.filter(|t| !hang || t.at < p.left);
+                        let tab = custom.unwrap_or(Tab {
+                            at: if hang {
+                                p.left
+                            } else {
+                                ((x + 0.01) / step).floor() * step + step
+                            },
+                            kind: TabKind::Left,
+                            leader: None,
+                        });
+                        let (mut seg, mut point) = (0.0, None);
+                        for it in &items[i + 1..] {
+                            match it {
+                                Item::Glyph(g) => {
+                                    if g.c == '.' && point.is_none() {
+                                        point = Some(seg);
+                                    }
+                                    seg += g.adv;
+                                }
+                                Item::Image(_, w, _) => seg += w,
+                                _ => break,
+                            }
+                        }
+                        let to = match tab.kind {
+                            TabKind::Left => tab.at,
+                            TabKind::Center => tab.at - seg / 2.0,
+                            TabKind::Right => tab.at.min(right.max(tab.at)) - seg,
+                            TabKind::Decimal => tab.at - point.unwrap_or(seg),
+                        };
+                        let next = to.max(x);
+                        if next > right + 0.5 && i > start && custom.is_none() {
+                            xs.pop();
+                            end = Some(i);
+                            break;
+                        }
+                        if let Some(c) = tab.leader {
+                            leaders.push((x, next, c, style.clone()));
+                        }
+                        x = next;
+                        i += 1;
+                        after_tab = i;
+                        opportunity = Some(i);
+                    }
+                    Item::Image(_, w, _) => {
+                        if x + w > right + 0.01 && i > start {
+                            xs.pop();
+                            end = Some(opportunity.filter(|o| *o > start).unwrap_or(i));
+                            break;
+                        }
+                        x += w;
+                        i += 1;
+                        opportunity = Some(i);
+                    }
+                    Item::Glyph(g) => {
+                        if cjk(g.c) && i > start && !"、。，．！？」』）】".contains(g.c)
+                        {
+                            opportunity = Some(i);
+                        }
+                        let trailing = g.c == ' ' || g.c == '\u{3000}';
+                        if !trailing && x + g.adv > right + 0.01 && i > start {
+                            xs.pop();
+                            end = Some(opportunity.filter(|o| *o > start).unwrap_or(i));
+                            break;
+                        }
+                        x += g.adv;
+                        i += 1;
+                        if trailing || matches!(g.c, '-' | '\u{2013}' | '\u{2014}') || cjk(g.c) {
+                            opportunity = Some(i);
+                        }
+                    }
+                }
+            }
+            let stop = end.unwrap_or(items.len());
+            xs.truncate(stop - start);
+            i = stop;
+            let line = &items[start..stop];
+            let forced = match line.last() {
+                Some(Item::Break(b)) => Some(*b),
+                _ => None,
+            };
+            let last = stop >= items.len() && forced != Some(Break::Line);
+            leaders.retain(|l| l.0 <= xs.last().copied().unwrap_or(x0));
+
+            // The line's size, from what is on it.
+            let (mut asc, mut desc, mut tall) = (0.0f64, 0.0f64, 0.0f64);
+            let mut any = false;
+            let mut image_height = 0.0f64;
+            for it in line {
+                match it {
+                    Item::Glyph(g) => {
+                        let f = &self.fonts.faces[g.face];
+                        let s = g.style.size;
+                        // A symbol drawn from a fallback font does not
+                        // make its line taller than its own style would.
+                        asc = asc.max(f.ascent * s);
+                        desc = desc.max(f.descent * s);
+                        tall = tall.max(f.line * s);
+                        any = true;
+                    }
+                    Item::Image(_, _, h) => {
+                        image_height = image_height.max(*h);
+                        any = true;
+                    }
+                    _ => {}
+                }
+            }
+            if !any || tall == 0.0 {
+                (asc, desc, tall) = mark;
+            }
+            let natural = tall.max(image_height + desc);
+            let pad = (tall - asc - desc).max(0.0);
+            let box_height = match p.leading {
+                Leading::Multiple(m) => {
+                    if image_height > tall {
+                        natural + tall * (m - 1.0).max(0.0)
+                    } else {
+                        natural * m
+                    }
+                }
+                Leading::Exact(h) => h,
+                Leading::AtLeast(h) => natural.max(h),
+            };
+            // Extra leading goes above the text, as Word puts it, except
+            // the proportional kind, which goes below.
+            let baseline = match p.leading {
+                Leading::Exact(h) => h - desc - (h - asc - desc) * 0.2,
+                Leading::Multiple(m) if m < 1.0 => (box_height - desc - pad / 2.0).max(0.0),
+                Leading::Multiple(_) => asc.max(image_height) + pad / 2.0,
+                Leading::AtLeast(_) => box_height - desc - pad / 2.0,
+            };
+
+            // Alignment.
+            let mut ink = line.len();
+            while ink > 0 {
+                match &line[ink - 1] {
+                    Item::Glyph(g) if g.c == ' ' || g.c == '\u{3000}' => ink -= 1,
+                    Item::Break(_) => ink -= 1,
+                    _ => break,
+                }
+            }
+            let advance = |it: &Item| match it {
+                Item::Glyph(g) => g.adv,
+                Item::Image(_, w, _) => *w,
+                _ => 0.0,
+            };
+            let reach = if ink > 0 {
+                xs[ink - 1] + advance(&line[ink - 1])
+            } else {
+                x0
+            };
+            let slack = (right - reach).max(0.0);
+            match p.align {
+                Align::Left => {}
+                Align::Center => xs.iter_mut().for_each(|x| *x += slack / 2.0),
+                Align::Right => xs.iter_mut().for_each(|x| *x += slack),
+                Align::Justify if !last && forced.is_none() => {
+                    let from = (after_tab.saturating_sub(start)).min(ink);
+                    let from = from.max(label.saturating_sub(start).min(ink));
+                    let space =
+                        |it: &Item| matches!(it, Item::Glyph(g) if g.c == ' ' || g.c == '\u{a0}');
+                    let gaps = line[from..ink].iter().filter(|it| space(it)).count();
+                    if gaps > 0 {
+                        let each = slack / gaps as f64;
+                        let mut add = 0.0;
+                        for k in from..line.len() {
+                            xs[k] += add;
+                            if k < ink && space(&line[k]) {
+                                add += each;
+                            }
+                        }
+                    }
+                }
+                Align::Justify => {}
+            }
+
+            let mut s = Strip {
+                height: box_height,
+                break_before: pending.take(),
+                ..Strip::default()
+            };
+            self.draw(line, &xs, baseline, box_height, &mut s);
+            for (from, to, c, style) in leaders {
+                let (face, gid) = self.fonts.glyph(&style.font, style.bold, style.italic, c)?;
+                let adv = self.fonts.faces[face].advance(gid) * style.size;
+                let shift = if p.align == Align::Center {
+                    slack / 2.0
+                } else {
+                    0.0
+                };
+                let n = ((to - from) / adv.max(0.5)).floor() as usize;
+                if n > 0 && n < 2000 {
+                    s.ops.push(Op::Text {
+                        x: shift + to - n as f64 * adv,
+                        y: baseline,
+                        face,
+                        size: style.size,
+                        color: style.color.unwrap_or_default(),
+                        glyphs: vec![(gid, adv); n],
+                    });
+                }
+            }
+            if let Some(b @ (Break::Page | Break::Column)) = forced {
+                // A break alone on its line takes no room of its own
+                // when the paragraph goes on after it.
+                if ink == 0 && stop < items.len() {
+                    s.height = 0.0;
+                }
+                pending = Some(b);
+            }
+            strips.push(s);
+            if stop >= items.len() {
+                if let Some(b) = pending.take() {
+                    strips.push(Strip {
+                        break_before: Some(b),
+                        ..Strip::default()
+                    });
+                } else if forced == Some(Break::Line) {
+                    strips.push(Strip {
+                        height: mark.2,
+                        ..Strip::default()
+                    });
+                }
+                break;
+            }
+        }
+        Ok(strips)
+    }
+
+    fn draw(&mut self, line: &[Item], xs: &[f64], baseline: f64, tall: f64, s: &mut Strip) {
+        let mut k = 0;
+        while k < line.len() {
+            match &line[k] {
+                Item::Image(id, w, h) => {
+                    if *id != usize::MAX {
+                        s.ops.push(Op::Image {
+                            x: xs[k],
+                            y: baseline - h,
+                            w: *w,
+                            h: *h,
+                            id: *id,
+                            page: (false, false),
+                        });
+                    }
+                    k += 1;
+                }
+                Item::Glyph(g) => {
+                    let from = k;
+                    let mut glyphs: Vec<(u32, f64)> = Vec::new();
+                    while let Some(Item::Glyph(n)) = line.get(k) {
+                        if n.face != g.face
+                            || n.size != g.size
+                            || !(Rc::ptr_eq(&n.style, &g.style) || n.style == g.style)
+                        {
+                            break;
+                        }
+                        if let Some(i) = n.note {
+                            if s.notes.last() != Some(&i) {
+                                s.notes.push(i);
+                            }
+                        }
+                        if k > from {
+                            if let Some(l) = glyphs.last_mut() {
+                                l.1 = xs[k] - xs[k - 1];
+                            }
+                        }
+                        glyphs.push((n.gid, n.adv));
+                        k += 1;
+                    }
+                    let (x, w) = (xs[from], glyphs.iter().map(|g| g.1).sum::<f64>());
+                    let st = &g.style;
+                    let color = st.color.unwrap_or_default();
+                    if let Some(back) = st.back {
+                        let rect = Op::Rect {
+                            x,
+                            y: 0.0,
+                            w,
+                            h: tall,
+                            color: back,
+                        };
+                        s.ops.push(rect);
+                    }
+                    let y = baseline - f64::from(st.rise.max(0)) * st.size * 0.35
+                        + f64::from((-st.rise).max(0)) * st.size * 0.14;
+                    s.ops.push(Op::Text {
+                        x,
+                        y,
+                        face: g.face,
+                        size: g.size,
+                        color,
+                        glyphs,
+                    });
+                    let thick = (st.size / 18.0).max(0.4);
+                    if st.underline {
+                        s.ops.push(Op::Rect {
+                            x,
+                            y: baseline + st.size * 0.1,
+                            w,
+                            h: thick,
+                            color,
+                        });
+                    }
+                    if st.strike {
+                        s.ops.push(Op::Rect {
+                            x,
+                            y: y - g.size * 0.28,
+                            w,
+                            h: thick,
+                            color,
+                        });
+                    }
+                    if let Some(url) = &st.link {
+                        s.ops.push(Op::Link {
+                            x,
+                            y: 0.0,
+                            w,
+                            h: tall,
+                            url: url.clone(),
+                        });
+                    }
+                }
+                _ => k += 1,
+            }
+        }
+    }
+
+    fn blocks(&mut self, blocks: &[Block], width: f64, depth: usize) -> Result<Vec<Strip>, String> {
+        let mut out = Vec::new();
+        let mut gap = 0.0;
+        for (i, b) in blocks.iter().enumerate() {
+            let (strips, after) = self.block(blocks, i, width, depth)?;
+            let at = out.len();
+            out.extend(strips);
+            if let Some(s) = out.get_mut(at) {
+                // Space between paragraphs: the larger of the two wins.
+                s.before = if matches!(b, Block::Para(_)) && !self.doc.add_space {
+                    s.before.max(gap)
+                } else {
+                    s.before + gap
+                };
+            }
+            gap = after;
+        }
+        if let Some(l) = out.last_mut() {
+            l.height += gap;
+        }
+        Ok(out)
+    }
+
+    /// One block's strips, and the space wanted after it.
+    fn block(
+        &mut self,
+        blocks: &[Block],
+        i: usize,
+        width: f64,
+        depth: usize,
+    ) -> Result<(Vec<Strip>, f64), String> {
+        let near = |j: Option<usize>| match j.and_then(|j| blocks.get(j)) {
+            Some(Block::Para(p)) => Some(p),
+            _ => None,
+        };
+        match &blocks[i] {
+            Block::Para(p) => {
+                let same = |q: Option<&Para>| q.is_some_and(|q| q.style == p.style);
+                let (prev, next) = (near(i.checked_sub(1)), near(Some(i + 1)));
+                // Paragraphs bordered alike share one box.
+                let boxed = p.borders.iter().any(Option::is_some);
+                let joins = |q: Option<&Para>| {
+                    boxed
+                        && q.is_some_and(|q| {
+                            q.borders == p.borders && q.left == p.left && q.right == p.right
+                        })
+                };
+                let (join_prev, join_next) = (joins(prev), joins(next));
+                let mut q;
+                let mut p = p;
+                if join_prev || join_next || (p.contextual && same(prev)) {
+                    q = p.clone();
+                    if join_prev {
+                        q.borders[0] = None;
+                    }
+                    if join_next {
+                        q.borders[2] = None;
+                    }
+                    if p.contextual && same(prev) {
+                        q.before = 0.0;
+                    }
+                    p = &q;
+                }
+                let strips = self.para(p, width)?;
+                let after = if p.contextual && same(next) {
+                    0.0
+                } else {
+                    p.after
+                };
+                Ok((strips, after))
+            }
+            Block::Table(t) => Ok((self.table(t, width, depth)?, 0.0)),
+        }
+    }
+
+    fn table(&mut self, t: &Table, width: f64, depth: usize) -> Result<Vec<Strip>, String> {
+        if depth >= MAX_NESTING {
+            return Err("the document's tables are nested too deeply".into());
+        }
+        let span = |c: &Cell| c.span.max(1);
+        let columns = t
+            .rows
+            .iter()
+            .map(|r| r.skip + r.cells.iter().map(span).sum::<usize>())
+            .max()
+            .unwrap_or(0)
+            .min(4096);
+        let mut grid: Vec<f64> = t.grid.iter().copied().take(columns).collect();
+        if grid.iter().sum::<f64>() < 1.0 {
+            grid = vec![width / columns.max(1) as f64; columns];
+        }
+        while grid.len() < columns {
+            grid.push(36.0);
+        }
+        let total: f64 = grid.iter().sum();
+        // Nested tables may not spill out of their cell.
+        if depth > 0 && total > width {
+            grid.iter_mut().for_each(|g| *g *= width / total);
+        }
+        let total: f64 = grid.iter().sum();
+        let left = match t.align {
+            Align::Center => (width - total) / 2.0,
+            Align::Right => width - total,
+            _ => t.indent,
+        };
+        let edge = |i: usize| left + grid.iter().take(i).sum::<f64>();
+
+        let mut rows: Vec<(f64, RowStrip, bool)> = Vec::new();
+        // For each merged cell still open: its row and cell, and its column.
+        let mut open: HashMap<usize, (usize, usize)> = HashMap::new();
+        let mut merges: Vec<(usize, usize, usize)> = Vec::new();
+        for (ri, row) in t.rows.iter().enumerate() {
+            let mut col = row.skip;
+            let mut cells = Vec::new();
+            let mut high = 0.0f64;
+            let mut notes_keep = false;
+            for c in &row.cells {
+                let (x, w) = (edge(col), edge(col + span(c)) - edge(col));
+                let inner = (w - c.pad[1] - c.pad[3]).max(4.0);
+                let strips = if c.merge == Merge::Continue {
+                    Vec::new()
+                } else {
+                    self.blocks(&c.blocks, inner, depth + 1)?
+                };
+                match c.merge {
+                    Merge::None => {
+                        open.remove(&col);
+                        high = high.max(full(&strips) + c.pad[0] + c.pad[2]);
+                    }
+                    Merge::Start => {
+                        open.insert(col, (ri, cells.len()));
+                        merges.push((ri, cells.len(), ri));
+                    }
+                    Merge::Continue => {
+                        notes_keep = true;
+                        if let Some(at) = open.get(&col) {
+                            if let Some(m) = merges.iter_mut().rev().find(|m| (m.0, m.1) == *at) {
+                                m.2 = ri;
+                            }
+                        }
+                    }
+                }
+                cells.push(CellStrip {
+                    x,
+                    w,
+                    strips,
+                    pad: c.pad,
+                    borders: c.borders,
+                    shade: c.shade,
+                    valign: c.valign,
+                    tall: 0.0,
+                    merge: c.merge,
+                });
+                col += span(c);
+            }
+            let h = if row.exact && row.height > 0.0 {
+                row.height
+            } else {
+                high.max(row.height).max(1.0)
+            };
+            // A row goes on the page its merged cells started on.
+            if notes_keep {
+                if let Some(l) = rows.last_mut() {
+                    l.2 = true;
+                }
+            }
+            rows.push((
+                h,
+                RowStrip {
+                    cells,
+                    header: row.header && rows.iter().all(|r| r.1.header),
+                    splits: !row.whole && !row.exact,
+                    first: ri == 0,
+                },
+                false,
+            ));
+        }
+        for (from, cell, to) in merges {
+            let c = &rows[from].1.cells[cell];
+            let need = full(&c.strips) + c.pad[0] + c.pad[2];
+            let have: f64 = rows[from..=to].iter().map(|r| r.0).sum();
+            if need > have {
+                rows[to].0 += need - have;
+            }
+            let tall: f64 = rows[from..=to].iter().map(|r| r.0).sum();
+            rows[from].1.cells[cell].tall = tall;
+            // The bottom border belongs to the last row's continuation.
+            if to > from {
+                rows[from].1.cells[cell].borders[2] = None;
+            }
+        }
+        Ok(rows
+            .into_iter()
+            .map(|(h, row, keep)| {
+                // A row that covers merged cells is not split across pages.
+                let mut row = row;
+                if row.cells.iter().any(|c| c.merge != Merge::None) {
+                    row.splits = false;
+                }
+                Strip {
+                    height: h,
+                    keep,
+                    notes: row
+                        .cells
+                        .iter()
+                        .flat_map(|c| c.strips.iter().flat_map(|s| s.notes.clone()))
+                        .collect(),
+                    row: Some(Box::new(row)),
+                    ..Strip::default()
+                }
+            })
+            .collect())
+    }
+}
+
+/// A strip's drawing, from its top left.
+fn paint(s: &Strip, out: &mut Vec<Op>, x: f64, y: f64) {
+    for op in &s.ops {
+        let mut op = op.clone();
+        op.shift(x, y);
+        out.push(op);
+    }
+    let Some(row) = &s.row else {
+        return;
+    };
+    for c in &row.cells {
+        let tall = if c.tall > s.height { c.tall } else { s.height };
+        if let Some(color) = c.shade {
+            out.push(Op::Rect {
+                x: x + c.x,
+                y,
+                w: c.w,
+                h: s.height,
+                color,
+            });
+        }
+        let room = tall - c.pad[0] - c.pad[2] - full(&c.strips);
+        let mut at = y
+            + c.pad[0]
+            + match c.valign {
+                VAlign::Top => 0.0,
+                VAlign::Middle => room.max(0.0) / 2.0,
+                VAlign::Bottom => room.max(0.0),
+            };
+        for s in &c.strips {
+            at += s.before;
+            paint(s, out, x + c.x + c.pad[1], at);
+            at += s.height;
+        }
+    }
+    for c in &row.cells {
+        let mut b = c.borders;
+        if c.merge == Merge::Continue {
+            b[0] = None;
+        }
+        border_ops(&b, x + c.x, y, c.w, s.height, out);
+    }
+}
+
+/// Cuts a row at a height: what fits, and what is left.
+fn split(s: &Strip, room: f64) -> Option<(Strip, Strip)> {
+    let row = s.row.as_ref().filter(|r| r.splits)?;
+    let (mut a, mut b) = (row.clone(), row.clone());
+    b.first = false;
+    let (mut high, mut rest) = (0.0f64, 0.0f64);
+    let mut moved = false;
+    for (ca, cb) in a.cells.iter_mut().zip(&mut b.cells) {
+        let mut used = ca.pad[0] + ca.pad[2];
+        let mut n = 0;
+        for s in &ca.strips {
+            if used + s.before + s.height > room {
+                break;
+            }
+            used += s.before + s.height;
+            n += 1;
+        }
+        if n == 0 && !ca.strips.is_empty() {
+            return None;
+        }
+        moved |= n < ca.strips.len();
+        ca.strips.truncate(n);
+        cb.strips.drain(..n);
+        if let Some(f) = cb.strips.first_mut() {
+            f.before = 0.0;
+        }
+        ca.valign = VAlign::Top;
+        cb.valign = VAlign::Top;
+        high = high.max(used);
+        rest = rest.max(full(&cb.strips) + cb.pad[0] + cb.pad[2]);
+    }
+    if !moved {
+        return None;
+    }
+    let notes = |r: &RowStrip| {
+        r.cells
+            .iter()
+            .flat_map(|c| c.strips.iter().flat_map(|s| s.notes.clone()))
+            .collect()
+    };
+    let (na, nb) = (notes(&a), notes(&b));
+    let top = Strip {
+        before: s.before,
+        height: high,
+        notes: na,
+        row: Some(a),
+        ..Strip::default()
+    };
+    let bottom = Strip {
+        height: rest,
+        keep: s.keep,
+        notes: nb,
+        row: Some(b),
+        ..Strip::default()
+    };
+    Some((top, bottom))
+}
+
+struct Open {
+    ops: Vec<Op>,
+    notes: Vec<Strip>,
+    notes_height: f64,
+    seen: Vec<usize>,
+    section: usize,
+    first: bool,
+    number: usize,
+}
+
+struct Pager<'a, 'b> {
+    l: &'a mut Layout<'b>,
+    done: Vec<Open>,
+    now: Open,
+    column: usize,
+    /// The top of the columns, lower down after a continuous break.
+    top: f64,
+    y: f64,
+    lowest: f64,
+    /// Whether the column was reached by overflow, with nothing on it yet.
+    fresh: bool,
+    empty: bool,
+    head: Vec<Strip>,
+}
+
+const NOTE_GAP: f64 = 8.0;
+
+impl Pager<'_, '_> {
+    fn section(&self) -> &Section {
+        &self.l.doc.sections[self.now.section]
+    }
+
+    fn width(&self) -> f64 {
+        let s = self.section();
+        let n = s.columns.max(1) as f64;
+        ((s.width - s.margin[1] - s.margin[3] - s.column_gap * (n - 1.0)) / n).max(20.0)
+    }
+
+    fn x(&self) -> f64 {
+        self.section().margin[1] + self.column as f64 * (self.width() + self.section().column_gap)
+    }
+
+    fn floor(&self) -> f64 {
+        let s = self.section();
+        s.height - s.margin[2] - self.now.notes_height
+    }
+
+    fn notes(&mut self, ids: &[usize]) -> Result<(Vec<Strip>, f64, Vec<usize>), String> {
+        let s = self.section();
+        let width = (s.width - s.margin[1] - s.margin[3]).max(20.0);
+        let fresh: Vec<usize> = ids
+            .iter()
+            .copied()
+            .filter(|i| !self.now.seen.contains(i))
+            .collect();
+        let mut strips = Vec::new();
+        let doc = self.l.doc;
+        for i in &fresh {
+            if let Some(b) = doc.notes.get(*i) {
+                strips.extend(self.l.blocks(b, width, 0)?);
+            }
+        }
+        let mut h = full(&strips);
+        if h > 0.0 && self.now.notes.is_empty() {
+            h += NOTE_GAP;
+        }
+        Ok((strips, h, fresh))
+    }
+
+    fn next_page(&mut self) -> Result<(), String> {
+        if self.done.len() > MAX_PAGES {
+            return Err("the document makes too many pages".into());
+        }
+        let next = Open {
+            ops: Vec::new(),
+            notes: Vec::new(),
+            notes_height: 0.0,
+            seen: Vec::new(),
+            section: self.now.section,
+            first: false,
+            number: self.now.number + 1,
+        };
+        self.done.push(std::mem::replace(&mut self.now, next));
+        self.column = 0;
+        self.l.page = self.now.number;
+        self.top = self.body_top();
+        self.y = self.top;
+        self.lowest = self.top;
+        self.fresh = true;
+        self.empty = true;
+        Ok(())
+    }
+
+    /// The body starts below a header taller than the top margin.
+    fn body_top(&mut self) -> f64 {
+        let s = self.section().clone();
+        let h = banner(
+            &s.headers,
+            &s,
+            self.l.doc.even_odd,
+            self.now.first,
+            self.now.number,
+        );
+        let width = s.width - s.margin[1] - s.margin[3];
+        let tall = h
+            .and_then(|b| self.l.blocks(&b.blocks, width, 0).ok())
+            .map_or(0.0, |v| full(&v));
+        if tall > 0.0 {
+            s.margin[0].max(s.header_at + tall)
+        } else {
+            s.margin[0]
+        }
+    }
+
+    fn next_column(&mut self) -> Result<(), String> {
+        self.lowest = self.lowest.max(self.y);
+        if self.column + 1 < self.section().columns.max(1) {
+            self.column += 1;
+            self.y = self.top;
+            self.fresh = true;
+            self.empty = true;
+            Ok(())
+        } else {
+            self.next_page()
+        }
+    }
+
+    fn place(&mut self, strips: Vec<Strip>) -> Result<(), String> {
+        let mut queue: std::collections::VecDeque<Strip> = strips.into();
+        while let Some(s) = queue.pop_front() {
+            match s.break_before {
+                Some(Break::Page) => {
+                    self.next_page()?;
+                    self.fresh = false;
+                }
+                Some(Break::Column) => {
+                    self.next_column()?;
+                    self.fresh = false;
+                }
+                _ => {}
+            }
+            let before = if self.fresh { 0.0 } else { s.before };
+            let (notes, notes_h, ids) = self.notes(&s.notes)?;
+            // What must stay on one page with this strip.
+            let mut group = before + s.height + notes_h;
+            if s.keep {
+                for n in &queue {
+                    if n.break_before.is_some() {
+                        break;
+                    }
+                    group += n.before;
+                    group += if n.row.as_ref().is_some_and(|r| r.splits) {
+                        n.height.min(40.0)
+                    } else {
+                        n.height
+                    };
+                    if !n.keep {
+                        break;
+                    }
+                }
+            }
+            let room = self.floor() - self.y;
+            let page = self.floor() - self.section().margin[0];
+            let alone = before + s.height + notes_h;
+            let fits = if group <= page {
+                group <= room + 0.1
+            } else {
+                alone <= room + 0.1
+            };
+            if !fits {
+                let parts = split(&s, room - before).filter(|_| room > 24.0);
+                if let Some((a, b)) = parts {
+                    queue.push_front(b);
+                    let mut a = a;
+                    a.break_before = None;
+                    queue.push_front(a);
+                    continue;
+                }
+                if !self.empty {
+                    let rep = s.row.as_ref().is_some_and(|r| !r.header) && !self.head.is_empty();
+                    self.next_column()?;
+                    if rep {
+                        for h in self.head.clone() {
+                            let x = self.x();
+                            paint(&h, &mut self.now.ops, x, self.y);
+                            self.y += h.height;
+                            self.fresh = false;
+                        }
+                        // Only a header so far: still the start of the page.
+                        self.empty = true;
+                    }
+                    let mut s = s;
+                    s.break_before = None;
+                    if !rep || s.height < self.floor() - self.y {
+                        queue.push_front(s);
+                        continue;
+                    }
+                    queue.push_front(s);
+                    self.head.clear();
+                    continue;
+                }
+                // Too tall for any page: it is cut off at the foot.
+                self.l
+                    .warn("Something is taller than a page and runs off the bottom.");
+            }
+            if let Some(r) = &s.row {
+                if r.first {
+                    self.head.clear();
+                }
+                if r.header {
+                    let mut h = s.clone();
+                    h.before = 0.0;
+                    self.head.push(h);
+                }
+            } else if !s.keep || s.row.is_none() {
+                self.head.clear();
+            }
+            self.y += before;
+            let x = self.x();
+            paint(&s, &mut self.now.ops, x, self.y);
+            self.y += s.height;
+            self.now.notes.extend(notes);
+            self.now.notes_height += notes_h;
+            self.now.seen.extend(ids);
+            if s.height > 0.0 {
+                self.fresh = false;
+                self.empty = false;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn banner<'a>(
+    set: &'a [Option<Banner>; 3],
+    s: &Section,
+    even_odd: bool,
+    first: bool,
+    number: usize,
+) -> Option<&'a Banner> {
+    if first && s.title_page {
+        set[1].as_ref()
+    } else if even_odd && number % 2 == 0 {
+        set[2].as_ref()
+    } else {
+        set[0].as_ref()
+    }
+}
+
+fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String> {
+    let mut l = Layout {
+        doc,
+        fonts: Fonts::default(),
+        images: Vec::new(),
+        seen: HashMap::new(),
+        warnings: Vec::new(),
+        page: 1,
+        total,
+        used_total: false,
+    };
+    let start = doc
+        .sections
+        .first()
+        .and_then(|s| s.first_number)
+        .unwrap_or(1);
+    l.page = start;
+    let mut pager = Pager {
+        l: &mut l,
+        done: Vec::new(),
+        now: Open {
+            ops: Vec::new(),
+            notes: Vec::new(),
+            notes_height: 0.0,
+            seen: Vec::new(),
+            section: 0,
+            first: true,
+            number: start,
+        },
+        column: 0,
+        top: 0.0,
+        y: 0.0,
+        lowest: 0.0,
+        fresh: false,
+        empty: true,
+        head: Vec::new(),
+    };
+    for (i, s) in doc.sections.iter().enumerate() {
+        let same = i > 0 && {
+            let p = &doc.sections[i - 1];
+            (p.width, p.height) == (s.width, s.height)
+        };
+        if i > 0 && s.continuous && same {
+            // Columns that have been filled end where the lowest did.
+            let y = pager.lowest.max(pager.y);
+            if y + 12.0 > pager.floor() {
+                pager.next_page()?;
+                pager.now.section = i;
+            } else {
+                pager.column = 0;
+                pager.top = y;
+                pager.y = y;
+                let first = pager.now.ops.is_empty();
+                pager.now.section = i;
+                pager.now.first |= first;
+            }
+        } else {
+            if i > 0 {
+                pager.next_page()?;
+            }
+            pager.now.section = i;
+            pager.now.first = true;
+            if let Some(n) = s.first_number {
+                pager.now.number = n;
+                pager.l.page = n;
+            }
+            pager.top = pager.body_top();
+            pager.y = pager.top;
+            pager.lowest = pager.top;
+            pager.fresh = false;
+            pager.empty = true;
+        }
+        let width = pager.width();
+        // Blocks that must stay with the next are placed together.
+        let mut held: Vec<Strip> = Vec::new();
+        let mut gap = 0.0;
+        for b in 0..s.blocks.len() {
+            let (mut strips, after) = pager.l.block(&s.blocks, b, width, 0)?;
+            if let Some(f) = strips.first_mut() {
+                f.before = match &s.blocks[b] {
+                    Block::Para(_) if !doc.add_space => f.before.max(gap),
+                    _ => f.before + gap,
+                };
+            }
+            gap = after;
+            held.extend(strips);
+            if held.last().is_some_and(|l| l.keep) && held.len() < 400 {
+                continue;
+            }
+            pager.place(std::mem::take(&mut held))?;
+        }
+        pager.place(held)?;
+    }
+    let Pager { mut done, now, .. } = pager;
+    done.push(now);
+
+    let mut pages = Vec::new();
+    for open in done {
+        let s = &doc.sections[open.section];
+        let width = (s.width - s.margin[1] - s.margin[3]).max(20.0);
+        let mut ops = Vec::new();
+        l.page = open.number;
+        if let Some(b) = banner(&s.headers, s, doc.even_odd, open.first, open.number) {
+            let mut y = s.header_at;
+            for st in l.blocks(&b.blocks, width, 0)? {
+                y += st.before;
+                paint(&st, &mut ops, s.margin[1], y);
+                y += st.height;
+            }
+        }
+        if let Some(b) = banner(&s.footers, s, doc.even_odd, open.first, open.number) {
+            let strips = l.blocks(&b.blocks, width, 0)?;
+            let mut y = s.height - s.footer_at - full(&strips);
+            for st in strips {
+                y += st.before;
+                paint(&st, &mut ops, s.margin[1], y);
+                y += st.height;
+            }
+        }
+        ops.extend(open.ops);
+        if !open.notes.is_empty() {
+            let mut y = s.height - s.margin[2] - open.notes_height + NOTE_GAP / 2.0;
+            ops.push(Op::Rect {
+                x: s.margin[1],
+                y,
+                w: 144.0f64.min(width),
+                h: 0.5,
+                color: [0; 3],
+            });
+            y += NOTE_GAP / 2.0;
+            for st in open.notes {
+                y += st.before;
+                paint(&st, &mut ops, s.margin[1], y);
+                y += st.height;
+            }
+        }
+        pages.push(Page {
+            width: s.width,
+            height: s.height,
+            ops,
+        });
+    }
+    Ok((pages, l))
+}
+
+pub fn lay_out(doc: &Doc) -> Result<Output, String> {
+    if doc.sections.is_empty() {
+        return Err("the document has nothing in it".into());
+    }
+    let (mut pages, mut l) = run(doc, 1)?;
+    if l.used_total && pages.len() > 1 {
+        (pages, l) = run(doc, pages.len())?;
+    }
+    let mut warnings = doc.warnings.clone();
+    warnings.append(&mut l.warnings);
+    warnings.append(&mut l.fonts.warnings);
+    Ok(Output {
+        pages,
+        fonts: l.fonts,
+        images: l.images,
+        warnings,
+    })
+}

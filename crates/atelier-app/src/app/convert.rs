@@ -1,8 +1,8 @@
 //! File > Convert Word to PDF: picks Word files, or a folder of them, and
-//! has LibreOffice turn each into a PDF beside it, on a thread of its own.
+//! turns each into a PDF beside it, on a thread of its own.
 
 use super::Viewer;
-use atelier_convert::{Converter, Job, Outcome};
+use atelier_convert::{Job, Outcome};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -11,15 +11,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 const OPEN_AT_MOST: usize = 10;
 
 pub(super) struct Running {
-    updates: Receiver<Update>,
+    updates: Receiver<(Job, Outcome)>,
     total: usize,
     log: Vec<(Job, Outcome)>,
-}
-
-enum Update {
-    One(Job, Outcome),
-    /// Nothing could start (no LibreOffice, say).
-    Failed(String),
 }
 
 impl Viewer {
@@ -63,24 +57,16 @@ impl Viewer {
             log: Vec::new(),
         });
         std::thread::spawn(move || {
-            let converter = match Converter::new() {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = tx.send(Update::Failed(e));
-                    ctx.request_repaint();
-                    return;
-                }
-            };
             for job in jobs {
                 let outcome = if job.output.exists() {
                     Outcome::Exists
                 } else {
-                    match converter.convert(&job.input, &job.output, false) {
-                        Ok(()) => Outcome::Converted,
+                    match atelier_convert::convert(&job.input, &job.output, false) {
+                        Ok(warnings) => Outcome::Converted(warnings),
                         Err(e) => Outcome::Failed(e),
                     }
                 };
-                if tx.send(Update::One(job, outcome)).is_err() {
+                if tx.send((job, outcome)).is_err() {
                     return;
                 }
                 ctx.request_repaint();
@@ -96,13 +82,7 @@ impl Viewer {
         let mut finished = false;
         loop {
             match running.updates.try_recv() {
-                Ok(Update::One(job, outcome)) => running.log.push((job, outcome)),
-                Ok(Update::Failed(e)) => {
-                    self.converting = None;
-                    self.notice = None;
-                    self.error = Some(e);
-                    return;
-                }
+                Ok(one) => running.log.push(one),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     finished = true;
@@ -119,14 +99,16 @@ impl Viewer {
         let log = self.converting.take().map(|r| r.log).unwrap_or_default();
         let converted: Vec<PathBuf> = log
             .iter()
-            .filter(|(_, o)| matches!(o, Outcome::Converted))
+            .filter(|(_, o)| matches!(o, Outcome::Converted(_)))
             .map(|(j, _)| j.output.clone())
             .collect();
         let mut lines = Vec::new();
         for (job, outcome) in &log {
             let name = job.input.file_name().unwrap_or_default().to_string_lossy();
             match outcome {
-                Outcome::Converted => {}
+                Outcome::Converted(warnings) => {
+                    lines.extend(warnings.iter().map(|w| format!("{name}: {w}")));
+                }
                 Outcome::Exists => lines.push(format!(
                     "{name}: {} already exists, so it was left alone.",
                     job.output.file_name().unwrap_or_default().to_string_lossy()

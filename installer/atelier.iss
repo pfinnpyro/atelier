@@ -42,7 +42,7 @@ ChangesAssociations=yes
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 Name: "pdfassoc"; Description: "Offer Atelier in &Open with for PDF files"; GroupDescription: "PDF files:"
-Name: "wordconvert"; Description: "Add ""Convert to PDF"" to the right-click menu for &Word files and folders (needs LibreOffice)"; GroupDescription: "Word files:"
+Name: "wordconvert"; Description: "Add ""Convert to PDF"" to the right-click menu for &Word files and folders"; GroupDescription: "Word files:"
 
 [Files]
 Source: "{#BinaryDir}\atelier-viewer.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -67,7 +67,7 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 ; "Convert to PDF with Atelier" in Explorer's right-click menu (under "Show
 ; more options" on Windows 11) for Word files, and for folders of them.
-; LibreOffice does the converting; see crates/atelier-convert.
+; The converting is done in crates/atelier-convert.
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.docx\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: ""; ValueData: "Convert to PDF with Atelier"; Flags: uninsdeletekey; Tasks: wordconvert
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.docx\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\atelier-viewer.exe,0"; Tasks: wordconvert
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.docx\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Tasks: wordconvert

@@ -51,6 +51,15 @@ pub fn inflate(data: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
+/// Decodes raw DEFLATE data that unpacks to at most `max` bytes; more is an error.
+pub fn inflate_limited(data: &[u8], max: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    match inflate_into(data, &mut out, max) {
+        Ok(_) => Ok(out),
+        Err(reason) => Err(FilterError::new(FILTER, reason, out)),
+    }
+}
+
 /// Finds the end of a single zlib member, validating its checksum. The rest of
 /// the input can contain PDF operators, so it must not be treated as compressed data.
 pub fn zlib_member_length(data: &[u8], max_output: usize) -> Option<usize> {
