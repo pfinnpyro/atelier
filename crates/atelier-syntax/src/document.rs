@@ -62,7 +62,16 @@ impl Document {
     /// AES-256 files, Latin-1 for older ones). For files that are not
     /// encrypted the password is ignored.
     pub fn open_with_password(data: impl Into<Arc<[u8]>>, password: &[u8]) -> Result<Self> {
-        let data: Arc<[u8]> = data.into();
+        Self::open_checked(data.into(), Some(password))
+    }
+
+    /// Opens an unencrypted PDF without entering the decryption path. Intake
+    /// refuses repair because a reconstructed trailer can lose /Encrypt.
+    pub fn open_unencrypted_only(data: impl Into<Arc<[u8]>>) -> Result<Self> {
+        Self::open_checked(data.into(), None)
+    }
+
+    fn open_checked(data: Arc<[u8]>, password: Option<&[u8]>) -> Result<Self> {
         let header_search = &data[..data.len().min(1024)];
         let (header_offset, version) = match find(header_search, b"%PDF-", 0) {
             Some(pos) => {
@@ -81,6 +90,9 @@ impl Document {
             warnings.push("no %PDF- header".to_string());
         }
         if let Ok(table) = xref::read(&data, header_offset) {
+            if password.is_none() && table.has_encryption_entry {
+                return Err(Error::Password);
+            }
             let doc = Self::build(
                 data.clone(),
                 version.clone(),
@@ -88,8 +100,13 @@ impl Document {
                 table,
                 false,
                 warnings.clone(),
-            )
-            .unlock(password)?;
+            );
+            let doc = if let Some(password) = password {
+                doc.unlock(password)?
+            } else {
+                doc.catalog()?;
+                return Ok(doc);
+            };
             if doc.catalog().is_ok() {
                 return Ok(doc);
             }
@@ -97,6 +114,9 @@ impl Document {
         } else {
             warnings.push("cross-reference data is unreadable; repairing".into());
         }
+        let password = password.ok_or_else(|| {
+            Error::Structure("intake requires intact cross-reference data".into())
+        })?;
         let table = xref::repair(&data)?;
         let doc =
             Self::build(data, version, header_offset, table, true, warnings).unlock(password)?;

@@ -22,9 +22,13 @@ use eframe::egui::{
 use crate::worker::{Done, Job, Pool};
 
 mod annotate;
+mod annotation_geometry;
 mod colors;
 mod commands;
+mod compare;
 mod controls;
+mod convert;
+mod creator;
 mod detect;
 mod form;
 mod identity;
@@ -32,6 +36,7 @@ mod inspect;
 #[cfg(target_os = "macos")]
 mod mac;
 mod menu;
+mod navigation;
 mod organize;
 mod pages;
 mod print;
@@ -43,6 +48,7 @@ mod recovery;
 mod redact;
 mod revisions;
 mod safety;
+mod scan_cleanup;
 mod scripts;
 mod security;
 mod security_provider;
@@ -54,6 +60,7 @@ mod updates;
 mod windows;
 #[cfg(windows)]
 mod windows_identity;
+mod workspace;
 
 use form::FormView;
 use inspect::Inspector;
@@ -95,6 +102,12 @@ enum ZoomMode {
 
 /// An open file and everything known about it.
 struct Open {
+    tab_pinned: bool,
+    tab_group: Option<String>,
+    new_pdf: bool,
+    guides: Option<creator::Guides>,
+    canvas: Option<creator::Canvas>,
+    show_guides: bool,
     recovery: recovery::Draft,
     signatures: signatures::Signatures,
     doc: Arc<Document>,
@@ -102,6 +115,7 @@ struct Open {
     generation: u64,
     page_generations: HashMap<usize, u64>,
     layout: Layout,
+    page_labels: Option<Vec<String>>,
     tiles: TileCache<TextureHandle>,
     failed: HashSet<TileKey>,
     text: HashMap<usize, Arc<PageText>>,
@@ -110,12 +124,15 @@ struct Open {
     path: Option<PathBuf>,
     /// Changes made since opening or saving: field values and page turns.
     session: Session,
+    edits: pages::EditJournal,
     /// The generation the file was opened with, which outlives edits.
     opened: u64,
     /// Auto-orient is working out which way up the pages go: pages done
     /// so far, and how many there are.
     orienting: Option<pages::Orienting>,
     automatic_read_at: Option<std::time::Instant>,
+    #[cfg(test)]
+    benchmark_orientation: [Option<std::time::Instant>; 3],
     /// The form, when the document has one.
     form: Option<FormView>,
     /// Small pictures of the pages for the sidebar.
@@ -181,6 +198,7 @@ enum Pending {
     Close,
     /// Closing the tab in front.
     CloseTab,
+    ExitRedaction,
 }
 
 #[derive(Default)]
@@ -190,6 +208,8 @@ struct Search {
     query: String,
     id: u64,
     hits: Vec<SearchMatch>,
+    redaction_matches: Option<Vec<redact::FindMatch>>,
+    pattern: Option<atelier_view::SearchPattern>,
     current: Option<usize>,
     pages_done: usize,
     done: bool,
@@ -209,7 +229,12 @@ pub struct Viewer {
     zoom_mode: ZoomMode,
     zoom_input: String,
     organize: organize::Organize,
+    scan_cleanup: Option<scan_cleanup::Cleanup>,
+    compare: Option<compare::Comparison>,
     redaction: Option<redact::Redaction>,
+    navigation: Option<navigation::Navigation>,
+    #[cfg(test)]
+    benchmark_ocr_models: Option<PathBuf>,
     /// The scroll offset as of the last frame.
     offset: Vec2,
     /// The page view's size as of the last frame.
@@ -231,7 +256,6 @@ pub struct Viewer {
     incoming: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     /// A tab being dragged along the row or out of the window.
     tab_drag: Option<tabs::TabDrag>,
-    menu_expanded: bool,
     tab_strip: Option<tabs::TabStrip>,
     tab_drop: Option<(usize, Pos2)>,
     viewport: egui::ViewportId,
@@ -270,9 +294,17 @@ pub struct Viewer {
     tabs: Vec<Option<tabs::Parked>>,
     closed_tabs: Vec<tabs::ClosedTab>,
     reopening: HashMap<PathBuf, tabs::ClosedTab>,
+    workspace_restore: workspace::Restore,
+    workspace_last: Vec<u8>,
     recent: crate::recent::Recent,
     annotate: annotate::Annotate,
+    geometry: annotation_geometry::Geometry,
     security: security::SecurityUi,
+    /// Word files being turned into PDFs.
+    converting: Option<convert::Running>,
+    /// What a conversion did, shown once the PDFs it opens have loaded:
+    /// opening a file clears the notice, which would take it away unseen.
+    convert_report: Option<String>,
     /// The memory limits in force.
     budgets: crate::memory::Budgets,
     /// Files being read, and how many.
@@ -344,6 +376,7 @@ impl Viewer {
             primary.serve(tx, v.ctx.clone());
             v.incoming = Some(rx);
         }
+        v.restore_workspace(paths.is_empty() && v.settings.restore_workspace);
         for p in paths {
             v.open_path(&p);
         }
@@ -425,7 +458,12 @@ impl Viewer {
             zoom_mode: ZoomMode::FitWidth,
             zoom_input: String::new(),
             organize: organize::Organize::default(),
+            scan_cleanup: None,
+            compare: None,
             redaction: None,
+            navigation: None,
+            #[cfg(test)]
+            benchmark_ocr_models: None,
             offset: Vec2::ZERO,
             view_size: Vec2::new(800.0, 600.0),
             scroll_to: None,
@@ -440,7 +478,6 @@ impl Viewer {
             locked_next: Default::default(),
             incoming: None,
             tab_drag: None,
-            menu_expanded: false,
             tab_strip: None,
             tab_drop: None,
             viewport,
@@ -465,9 +502,14 @@ impl Viewer {
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
             reopening: HashMap::new(),
+            workspace_restore: Default::default(),
+            workspace_last: Vec::new(),
             recent: crate::recent::Recent::load(),
             annotate: annotate::Annotate::default(),
+            geometry: Default::default(),
             security: security::SecurityUi::default(),
+            converting: None,
+            convert_report: None,
             protect: protect::ProtectUi::default(),
             #[cfg(target_os = "macos")]
             mac: mac::Mac::default(),
@@ -558,6 +600,11 @@ impl Viewer {
                     self.reopening.remove(&request_path);
                     self.error = Some(e);
                 }
+            }
+            if self.loading == 0
+                && let Some(report) = self.convert_report.take()
+            {
+                self.notice = Some(report);
             }
         }
     }
@@ -676,16 +723,27 @@ impl Viewer {
         self.generation += 1;
         let warnings = doc.warnings().into_iter().collect();
         let doc = Arc::new(doc);
+        let page_labels = atelier_form::page_labels(&doc);
         let restored = recovered.is_some();
+        let session = Session::new(doc.clone());
         let mut open = Open {
+            tab_pinned: false,
+            tab_group: None,
+            new_pdf: false,
+            guides: creator::Guides::read(&doc),
+            canvas: None,
+            show_guides: false,
             recovery: recovered.unwrap_or_else(|| recovery::Draft::new(path.as_deref(), &doc)),
             signatures: Default::default(),
             safety: safety::Safety::new(doc.clone()),
-            session: Session::new(doc.clone()),
+            edits: pages::EditJournal::new(&session),
+            session,
             opened: self.generation,
             orienting: None,
             automatic_read_at: (!restored && (self.settings.orient_on_open || self.ocr_ready()))
                 .then(|| std::time::Instant::now() + std::time::Duration::from_millis(500)),
+            #[cfg(test)]
+            benchmark_orientation: [None; 3],
             thumbs: HashMap::new(),
             thumb_stale: HashSet::new(),
             outline: None,
@@ -697,6 +755,7 @@ impl Viewer {
             generation: self.generation,
             page_generations: HashMap::new(),
             layout: Layout::new(pages, 1.0),
+            page_labels,
             tiles: TileCache::new(self.budgets.tiles),
             failed: HashSet::new(),
             text: HashMap::new(),
@@ -753,6 +812,11 @@ impl Viewer {
             return;
         }
         open.automatic_read_at = None;
+        #[cfg(test)]
+        if let Some(models) = self.benchmark_ocr_models.clone() {
+            self.start_run_with_models(true, true, Some(models));
+            return;
+        }
         if self.settings.orient_on_open {
             self.start_orient(true);
         } else if self.ocr_ready() {
@@ -783,6 +847,9 @@ impl Viewer {
     /// The bytes are written on a thread of their own; the file counts as
     /// saved when that ends well.
     fn save_then(&mut self, to: SaveTo, then: Option<Pending>) {
+        if !self.apply_canvas_before_save() {
+            return;
+        }
         // Reject pending restricted edits before consuming ink/editor buffers or
         // presenting a save dialog. An unchanged copy is still safe to save.
         if let Some(o) = &self.open {
@@ -896,6 +963,8 @@ impl Viewer {
             }
             // The changes are saved somewhere, so closing need not ask again.
             o.session.saved(o.doc.clone());
+            o.new_pdf = false;
+            o.edits = pages::EditJournal::new(&o.session);
             o.recovery
                 .saved(saved.to != SaveTo::Copy, o.path.as_deref(), &o.doc);
             if saved.to == SaveTo::Copy {
@@ -921,7 +990,37 @@ impl Viewer {
 
     /// Asks whether to save changes before closing or opening another file.
     fn confirm_window(&mut self, ctx: &egui::Context) {
-        let Some(pending) = &self.confirm else { return };
+        let Some(pending) = self.confirm else { return };
+        if self.has_redaction_marks() {
+            let mut discard = false;
+            let mut cancel = false;
+            egui::Modal::new(egui::Id::unique("discard-redaction")).show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 42.0).clamp(180.0, 380.0));
+                ui.heading("Discard pending redactions?");
+                ui.label("These selections have not been exported.");
+                ui.horizontal_wrapped(|ui| {
+                    cancel = ui.button("Keep selections").clicked()
+                        || ui.input(|i| i.key_pressed(Key::Escape));
+                    discard = ui.button("Discard selections").clicked();
+                });
+            });
+            if cancel {
+                self.confirm = None;
+                self.quit = false;
+            } else if discard {
+                self.discard_redaction();
+                if matches!(pending, Pending::ExitRedaction) || !self.is_dirty() {
+                    self.confirm = None;
+                    self.proceed(pending);
+                }
+            }
+            return;
+        }
+        if matches!(pending, Pending::ExitRedaction) || !self.is_dirty() {
+            self.confirm = None;
+            self.proceed(pending);
+            return;
+        }
         let name = self
             .open
             .as_ref()
@@ -930,6 +1029,7 @@ impl Viewer {
         let what = match pending {
             Pending::Close => "closing",
             Pending::CloseTab => "closing it",
+            Pending::ExitRedaction => unreachable!(),
         };
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("unsaved"))
@@ -973,6 +1073,7 @@ impl Viewer {
     fn proceed(&mut self, pending: Pending) {
         let ctx = self.ctx.clone();
         match pending {
+            Pending::ExitRedaction => self.discard_redaction(),
             Pending::Close => {
                 // Not saving drops the changes; other tabs may have some
                 // too.
@@ -997,7 +1098,11 @@ impl Viewer {
     // ----- Zoom and scrolling -------------------------------------------
 
     fn zoom(&self) -> f64 {
-        self.open.as_ref().map_or(1.0, |o| o.layout.zoom())
+        self.open.as_ref().map_or(1.0, |o| {
+            o.canvas
+                .as_ref()
+                .map_or_else(|| o.layout.zoom(), |canvas| f64::from(canvas.zoom))
+        })
     }
 
     /// Horizontal shift that centres the document when it is narrower
@@ -1018,6 +1123,10 @@ impl Viewer {
         let shift = self.centre_shift();
         let Some(o) = &mut self.open else { return };
         let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        if let Some(canvas) = &mut o.canvas {
+            canvas.zoom = zoom as f32;
+            return;
+        }
         if o.layout.page_count() == 0 || (zoom - o.layout.zoom()).abs() < 1e-9 {
             return;
         }
@@ -1047,6 +1156,9 @@ impl Viewer {
 
     /// Re-fits the zoom to the view for the fit modes.
     fn apply_fit(&mut self) {
+        if self.project_canvas_active() {
+            return;
+        }
         let Some(o) = &self.open else { return };
         let (w, h) = (f64::from(self.view_size.x), f64::from(self.view_size.y));
         let zoom = match self.zoom_mode {
@@ -1102,6 +1214,14 @@ impl Viewer {
 
     /// Searches every page for `query` afresh.
     pub(super) fn start_search(&mut self, query: String) {
+        self.start_search_with_pattern(query, None);
+    }
+
+    fn start_search_with_pattern(
+        &mut self,
+        query: String,
+        pattern: Option<atelier_view::SearchPattern>,
+    ) {
         let Some(o) = &self.open else { return };
         let wake = self.ctx.clone();
         let viewport = self.viewport;
@@ -1109,11 +1229,13 @@ impl Viewer {
             o.doc.clone(),
             o.generation,
             query.clone(),
+            pattern.clone(),
             o.ocr_texts.clone(),
             move || wake.request_repaint_of(viewport),
         );
         self.search = Search {
             query,
+            pattern,
             id,
             ..Search::default()
         };
@@ -1234,7 +1356,7 @@ impl Viewer {
                     text,
                 } if generation == o.generation && search == self.search.id => {
                     let text = if let Some(ocr) = o.ocr_text(page) {
-                        hits = page_hits(&ocr, page, &self.search.query);
+                        hits = self.search.page_hits(&ocr, page);
                         Some(ocr)
                     } else {
                         text
@@ -1242,6 +1364,8 @@ impl Viewer {
                     if let Some(text) = text
                         && !hits.is_empty()
                     {
+                        self.search
+                            .replace_redaction_page(&o.layout, page, &text, &hits);
                         o.text.insert(page, text);
                     }
                     self.search.pages_done = page + 1;
@@ -1292,12 +1416,22 @@ impl Viewer {
                     page,
                     rotation,
                 } if generation == o.opened => {
+                    #[cfg(test)]
+                    if let Some(mark) = o.benchmark_orientation.get_mut(page) {
+                        mark.get_or_insert_with(std::time::Instant::now);
+                    }
                     if let Some(run) = &mut o.orienting {
                         run.ocr_pages.remove(&page);
                     }
                     oriented_pages.push((page, rotation));
                 }
                 Done::OrientationPreviews { opened, rotations } if opened == o.opened => {
+                    #[cfg(test)]
+                    for (mark, rotation) in o.benchmark_orientation.iter_mut().zip(rotations) {
+                        if rotation.is_some() {
+                            mark.get_or_insert_with(std::time::Instant::now);
+                        }
+                    }
                     oriented_pages.extend(rotations.into_iter().enumerate().filter_map(
                         |(page, rotation)| {
                             rotation.map(|rotation| {
@@ -1313,7 +1447,9 @@ impl Viewer {
                 Done::OcrPage { opened, page } if opened == o.opened => {
                     if let Some(text) = o.ocr_text(page) {
                         if !self.search.query.is_empty() {
-                            let hits = page_hits(&text, page, &self.search.query);
+                            let hits = self.search.page_hits(&text, page);
+                            self.search
+                                .replace_redaction_page(&o.layout, page, &text, &hits);
                             reveal = self
                                 .search
                                 .replace_page(
@@ -1405,17 +1541,32 @@ impl Viewer {
         let shift = ctx.input(|i| i.modifiers.shift);
         let pressed = |k| ctx.input(|i| i.key_pressed(k));
         let copy = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)));
-        if !typing && self.redaction.is_some() && shortcut(Key::Z) {
-            self.undo_redaction_mark();
-        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)) {
             self.save(SaveTo::As);
         }
         if shortcut(Key::S) {
             self.save(SaveTo::Overwrite);
         }
+        if shortcut(Key::N) {
+            self.new_pdf_editor();
+        }
         if shortcut(Key::O) {
             self.pick_file();
+        }
+        if self.project_canvas_active() {
+            if shortcut(Key::Minus) {
+                self.zoom_by(0.8, Vec2::ZERO);
+            }
+            if shortcut(Key::Plus) || shortcut(Key::Equals) {
+                self.zoom_by(1.25, Vec2::ZERO);
+            }
+            if shortcut(Key::Q) {
+                self.quit();
+            }
+            if shortcut(Key::Comma) {
+                self.window = Some(Window::Settings);
+            }
+            return;
         }
         if shortcut(Key::P) {
             self.open_print();
@@ -1563,62 +1714,205 @@ impl Viewer {
 
     // ----- Panels -------------------------------------------------------
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        use crate::settings::MenuDisplay;
+    fn window_chrome(&self) -> crate::chrome::ToolbarChrome {
+        use crate::chrome::ToolbarChrome;
+        if crate::chrome::custom_windows() {
+            ToolbarChrome::Windows
+        } else if crate::chrome::integrated_mac() {
+            ToolbarChrome::Mac {
+                traffic_light_width: self.traffic_light_width(),
+            }
+        } else {
+            ToolbarChrome::Native
+        }
+    }
 
-        let display =
-            if cfg!(target_os = "macos") && self.settings.menu_display == MenuDisplay::TopBar {
-                MenuDisplay::Button
+    fn tools_sidebar(&mut self, ui: &mut egui::Ui) {
+        use crate::settings::ButtonDisplay;
+        if self.project_canvas_active() && ui.available_width() < 500.0 {
+            egui::Panel::bottom("compact-document-tools").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    self.file_tools(ui, ButtonDisplay::IconOnly);
+                    self.atelier_tools(ui, ButtonDisplay::IconOnly);
+                });
+            });
+            return;
+        }
+        let expanded = self.settings.tool_labels;
+        let display = if expanded {
+            ButtonDisplay::IconAndText
+        } else {
+            ButtonDisplay::IconOnly
+        };
+        egui::Panel::left("document-tools")
+            .exact_size(if expanded { 178.0 } else { 82.0 })
+            .show(ui, |ui| {
+                let available = (ui.available_height() - 40.0).max(0.0);
+                egui::ScrollArea::vertical()
+                    .max_height(available)
+                    .auto_shrink(false)
+                    .show(ui, |ui| self.document_tools(ui, display));
+                ui.separator();
+                self.atelier_tools(ui, display);
+            });
+    }
+
+    fn document_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
+        use crate::commands::{Command, MENUS};
+        use crate::icons::Icon;
+        self.file_tools(ui, display);
+        ui.separator();
+        for (label, icon, menu) in [
+            ("Views", Icon::FitPage, "View"),
+            ("Edit", Icon::Edit, "Edit"),
+            ("Go", Icon::Right, "Go"),
+            ("Tools", Icon::Tools, "Tools"),
+        ] {
+            let entries = MENUS
+                .iter()
+                .find(|definition| definition.title == menu)
+                .unwrap()
+                .entries;
+            let button = controls::toolbar_button(ui, label, icon, display, true, false);
+            if menu == "Tools" {
+                use crate::commands::Entry::Item;
+                let mut picked = None;
+                egui::Popup::menu(&button).show(|ui| {
+                    self.menu_entries(
+                        ui,
+                        &[
+                            Item(Command::EditPdfCanvas, "Edit Document", ""),
+                            Item(Command::EditPdfLayout, "Edit PDF Layout", ""),
+                            Item(Command::EditNavigation, "Page Labels and Bookmarks…", ""),
+                            Item(Command::RedactCopy, "Secure Redaction…", ""),
+                        ],
+                        &mut picked,
+                    );
+                    ui.separator();
+                    self.menu_entries(ui, entries, &mut picked);
+                });
+                if let Some(command) = picked {
+                    self.run_command(command);
+                }
             } else {
-                self.settings.menu_display
-            };
-        if display != MenuDisplay::Expandable
-            || (self.menu_expanded
-                && !egui::Popup::is_any_open(ui.ctx())
-                && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)))
+                self.tool_menu(&button, entries);
+            }
+        }
+        ui.separator();
+        for (label, icon, command) in [
+            ("Find", Icon::Find, Command::Find),
+            ("Pages", Icon::Sidebar, Command::Sidebar),
+            ("Inspector", Icon::SidebarRight, Command::Inspector),
+            ("Comments", Icon::Comments, Command::Comments),
+            ("Organize", Icon::Organize, Command::Organize),
+            ("Fit width", Icon::FitWidth, Command::FitWidth),
+            ("Side by side", Icon::SideBySide, Command::SideBySide),
+            ("Draw", Icon::Edit, Command::Draw),
+        ] {
+            if controls::toolbar_button(
+                ui,
+                label,
+                icon,
+                display,
+                self.command_enabled(command),
+                self.command_checked(command),
+            )
+            .clicked()
+            {
+                self.run_command(command);
+            }
+        }
+        ui.separator();
+        self.zoom_tools(ui, display);
+        self.status_tray(ui);
+        if let Some(o) = &self.open
+            && !o.warnings.is_empty()
+            && controls::toolbar_button(
+                ui,
+                &format!("Warnings ({})", o.warnings.len()),
+                Icon::Warning,
+                display,
+                true,
+                self.show_warnings,
+            )
+            .clicked()
         {
-            self.menu_expanded = false;
+            self.show_warnings = !self.show_warnings;
         }
-        ui.spacing_mut().interact_size.y = controls::HEIGHT;
-        if display == MenuDisplay::TopBar {
-            self.horizontal_menu(ui);
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.set_row_height(controls::HEIGHT);
-            if display != MenuDisplay::TopBar {
-                crate::chrome::traffic_light_space(ui, self.traffic_light_width());
-            }
-            if display == MenuDisplay::Expandable {
-                let label = if self.menu_expanded {
-                    "Collapse menu"
-                } else {
-                    "Expand menu"
-                };
-                if crate::icons::button(ui, crate::icons::Icon::Menu, label)
-                    .on_hover_text(label)
-                    .clicked()
-                {
-                    self.menu_expanded = !self.menu_expanded;
-                }
-                if self.menu_expanded {
-                    self.horizontal_menu(ui);
-                    return;
-                }
-            } else if display == MenuDisplay::Button && !self.native_menu_bar() {
-                self.main_menu(ui);
-            }
-            self.toolbar_buttons(ui, display != MenuDisplay::TopBar);
+    }
+
+    fn file_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
+        use crate::commands::{
+            Command as C,
+            Entry::{Item, Recent, Separator, Sub},
+        };
+        use crate::icons::Icon;
+        const OPEN: &[crate::commands::Entry] = &[
+            Item(C::NewPdf, "New PDF", "Mod+N"),
+            Recent,
+            Sub("Convert Word to PDF", crate::commands::CONVERT),
+            Item(C::ReopenClosedTab, "Reopen Closed Tab", "Mod+Shift+T"),
+            Item(C::CloseTab, "Close Tab", "Mod+W"),
+            Item(C::ComparePdfs, "Compare with PDF…", ""),
+            #[cfg(windows)]
+            Item(C::ShowInExplorer, "Show in File Explorer", ""),
+        ];
+        const SAVE: &[crate::commands::Entry] = &[
+            Item(C::SaveAs, "Save As…", "Mod+Shift+S"),
+            Item(C::SaveCopy, "Save a Copy…", ""),
+            Separator,
+            Item(C::Protect, "Protect with OpenPGP…", ""),
+            Item(C::Sign, "Sign with Certificate…", ""),
+            Item(C::Print, "Print…", "Mod+P"),
+        ];
+        self.tool_split(ui, display, "Open", Icon::Open, C::Open, OPEN);
+        ui.add_enabled_ui(self.command_enabled(C::Save), |ui| {
+            self.tool_split(ui, display, "Save", Icon::Save, C::Save, SAVE);
         });
     }
 
-    #[cfg(target_os = "macos")]
-    fn native_menu_bar(&self) -> bool {
-        self.mac.has_menu_bar()
+    fn tool_split(
+        &mut self,
+        ui: &mut egui::Ui,
+        display: crate::settings::ButtonDisplay,
+        label: &str,
+        icon: crate::icons::Icon,
+        command: crate::commands::Command,
+        entries: &[crate::commands::Entry],
+    ) {
+        let menu_label = format!("{label} options");
+        let (main, menu) = controls::split_button(ui, label, icon, display, &menu_label);
+        if main.on_hover_text(label).clicked() && self.command_enabled(command) {
+            self.run_command(command);
+        }
+        self.tool_menu(&menu, entries);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn native_menu_bar(&self) -> bool {
-        false
+    fn atelier_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
+        use crate::commands::{APP, MENUS};
+        let (atelier, help) = controls::split_button_with_menu_icon(
+            ui,
+            "Atelier",
+            crate::icons::Icon::Settings,
+            display,
+            "Help",
+            Some(crate::icons::Icon::Info),
+        );
+        self.tool_menu(&atelier.on_hover_text("Atelier"), APP);
+        let help_entries = MENUS
+            .iter()
+            .find(|definition| definition.title == "Help")
+            .unwrap()
+            .entries;
+        self.tool_menu(&help, help_entries);
+    }
+
+    fn tool_menu(&mut self, button: &egui::Response, entries: &[crate::commands::Entry]) {
+        let mut picked = None;
+        egui::Popup::menu(button).show(|ui| self.menu_entries(ui, entries, &mut picked));
+        if let Some(command) = picked {
+            self.run_command(command);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1642,231 +1936,43 @@ impl Viewer {
         self.go_to_page(page);
     }
 
-    /// The toolbar's buttons after the menu.
-    fn toolbar_buttons(&mut self, ui: &mut egui::Ui, window_chrome: bool) {
-        if ui
-            .add(
-                crate::icons::Icon::Sidebar
-                    .button()
-                    .selected(self.settings.sidebar),
-            )
-            .on_hover_text(self.tip("Page pictures and outline", "F4"))
-            .clicked()
-        {
-            self.toggle_sidebar();
-        }
-        let (open, recent) = controls::split_button(
-            ui,
-            "Open",
-            controls::Icon::Open,
-            self.settings.toolbar_display[0],
-            "Recent files",
-        );
-        if open
-            .on_hover_text(self.tip("Open a PDF", "Mod+O"))
-            .clicked()
-        {
-            self.pick_file();
-        }
-        egui::Popup::menu(&recent).show(|ui| {
-            if let Some(path) = self.recent_menu(ui) {
-                self.open_recent(&path);
-            }
-        });
-        ui.add_enabled_ui(self.open.is_some(), |ui| {
-            let (save, options) = controls::split_button(
-                ui,
-                "Save",
-                controls::Icon::Save,
-                self.settings.toolbar_display[1],
-                "Save options",
-            );
-            if save
-                .on_hover_text(self.tip("Save changes", "Mod+S"))
-                .clicked()
-            {
-                self.save(SaveTo::Overwrite);
-            }
-            egui::Popup::menu(&options).show(|ui| {
-                if ui
-                    .add(egui::Button::new("Save").shortcut_text(self.keys("Mod+S")))
-                    .on_hover_text("Save over the file it was opened from")
-                    .clicked()
-                {
-                    self.save(SaveTo::Overwrite);
-                    ui.close();
-                }
-                if ui
-                    .add(egui::Button::new("Save as…").shortcut_text(self.keys("Mod+Shift+S")))
-                    .clicked()
-                {
-                    self.save(SaveTo::As);
-                    ui.close();
-                }
-                if ui.button("Encrypt a copy…").clicked() {
-                    self.open_security(false);
-                    ui.close();
-                }
-                if ui
-                    .button("Protect with OpenPGP…")
-                    .on_hover_text(
-                        "Encrypt the whole document for people's keys, and manage those keys",
-                    )
-                    .clicked()
-                {
-                    self.open_protect();
-                    ui.close();
-                }
-                if ui.button("Sign with certificate…").clicked() {
-                    self.open_security(true);
-                    ui.close();
-                }
-                if ui.button("Save a copy…").clicked() {
-                    self.save(SaveTo::Copy);
-                    ui.close();
-                }
-            });
-        });
-        ui.separator();
+    fn zoom_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
+        use crate::commands::Command;
+        use crate::icons::Icon;
         let enabled = self.open.is_some();
-        ui.add_enabled_ui(enabled, |ui| {
-            let centre = self.view_size / 2.0;
-            if crate::icons::button(ui, crate::icons::Icon::Minus, "Zoom out")
-                .on_hover_text(self.tip("Zoom out", "Mod+-"))
-                .clicked()
-            {
-                self.zoom_by(0.8, centre);
+        for (label, icon, command) in [
+            ("Zoom out", Icon::Minus, Command::ZoomOut),
+            ("Zoom in", Icon::Plus, Command::ZoomIn),
+        ] {
+            if controls::toolbar_button(ui, label, icon, display, enabled, false).clicked() {
+                self.run_command(command);
             }
-            let zoom = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.zoom_input)
-                        .id_salt("custom-zoom")
-                        .desired_width(54.0)
-                        .align(egui::Align2::CENTER_CENTER),
-                )
-                .on_hover_text("Enter a zoom from 10% to 800%, then press Enter");
-            if zoom.lost_focus() {
-                if ui.input(|i| i.key_pressed(Key::Enter)) {
-                    if let Some(value) = controls::parse_zoom(&self.zoom_input) {
-                        self.zoom_mode = ZoomMode::Custom;
-                        self.set_zoom(value, centre);
-                    } else {
-                        self.notice = Some("Enter a zoom between 10% and 800%.".into());
-                    }
-                }
-                self.zoom_input = format!("{:.0}%", self.zoom() * 100.0);
-            } else if !zoom.has_focus() {
-                self.zoom_input = format!("{:.0}%", self.zoom() * 100.0);
-            }
-            if crate::icons::button(ui, crate::icons::Icon::Plus, "Zoom in")
-                .on_hover_text(self.tip("Zoom in", "Mod+="))
-                .clicked()
-            {
-                self.zoom_by(1.25, centre);
-            }
-            if controls::toolbar_button(
-                ui,
-                "Fit width",
-                controls::Icon::FitWidth,
-                self.settings.toolbar_display[2],
-                self.zoom_mode == ZoomMode::FitWidth,
-            )
-            .clicked()
-            {
-                self.zoom_mode = ZoomMode::FitWidth;
-                self.apply_fit();
-            }
-            if controls::toolbar_button(
-                ui,
-                "Fit page",
-                controls::Icon::FitPage,
-                self.settings.toolbar_display[3],
-                self.zoom_mode == ZoomMode::FitPage,
-            )
-            .clicked()
-            {
-                self.zoom_mode = ZoomMode::FitPage;
-                self.apply_fit();
-            }
-        });
-        let facing = self.open.as_ref().is_some_and(|o| o.layout.facing_pages());
-        let facing_button = ui
-            .add_enabled_ui(self.open.is_some() && !self.organize.grid, |ui| {
-                controls::toolbar_button(
-                    ui,
-                    "Side by side",
-                    controls::Icon::SideBySide,
-                    self.settings.toolbar_display[4],
-                    facing,
-                )
-            })
-            .inner;
-        if facing_button
-            .on_hover_text("Show two pages side by side")
-            .clicked()
-        {
-            self.toggle_facing();
         }
-        let organize_button = ui
-            .add_enabled_ui(self.open.is_some(), |ui| {
-                controls::toolbar_button(
-                    ui,
-                    "Organize",
-                    controls::Icon::Organize,
-                    self.settings.toolbar_display[5],
-                    self.organize.grid,
-                )
-            })
-            .inner;
-        if organize_button
-            .on_hover_text("Rearrange pages in a grid")
-            .clicked()
-        {
-            self.toggle_page_grid();
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if window_chrome {
-                crate::chrome::window_buttons(ui);
-            }
-            if ui
-                .add(
-                    crate::icons::Icon::SidebarRight
-                        .button()
-                        .selected(self.inspector.open),
-                )
-                .on_hover_text("Toggle inspector sidebar")
-                .clicked()
-            {
-                self.inspector.open = !self.inspector.open;
-            }
-            if ui
-                .add(
-                    crate::icons::Icon::Comments
-                        .button()
-                        .selected(self.annotate.comments_open),
-                )
-                .on_hover_text("Toggle comments pane")
-                .clicked()
-            {
-                self.annotate.toggle_comments();
-            }
-            self.status_tray(ui);
-            if window_chrome {
-                crate::chrome::drag_space(ui);
-            }
-            if let Some(o) = &self.open
-                && !o.warnings.is_empty()
-            {
-                let label = format!("⚠ {}", o.warnings.len());
-                if ui
-                    .selectable_label(self.show_warnings, label)
-                    .on_hover_text("Problems found while reading this file")
-                    .clicked()
-                {
-                    self.show_warnings = !self.show_warnings;
+        let centre = self.view_size / 2.0;
+
+        let zoom = ui
+            .add_enabled(
+                enabled,
+                egui::TextEdit::singleline(&mut self.zoom_input)
+                    .id_salt("custom-zoom")
+                    .desired_width(54.0)
+                    .min_size(Vec2::new(54.0, controls::HEIGHT))
+                    .align(egui::Align2::CENTER_CENTER),
+            )
+            .on_hover_text("Enter a zoom from 10% to 800%, then press Enter");
+        if zoom.lost_focus() {
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                if let Some(value) = controls::parse_zoom(&self.zoom_input) {
+                    self.zoom_mode = ZoomMode::Custom;
+                    self.set_zoom(value, centre);
+                } else {
+                    self.notice = Some("Enter a zoom between 10% and 800%.".into());
                 }
             }
-        });
+            self.zoom_input = format!("{:.0}%", self.zoom() * 100.0);
+        } else if !zoom.has_focus() {
+            self.zoom_input = format!("{:.0}%", self.zoom() * 100.0);
+        }
     }
 
     /// The status symbols at the end of the toolbar: work going on, an
@@ -2208,6 +2314,7 @@ impl Viewer {
             self.draw_marks(ui, rect.min);
             self.draw_suggestions(ui, rect.min);
             self.pointer(ui, &response, rect.min);
+            self.draw_box_handles(ui, rect.min);
             self.draw_comment_link(ui, rect.min);
             self.draw_editor(ui, rect.min);
             let ctx = ui.ctx().clone();
@@ -2280,31 +2387,6 @@ impl Viewer {
         if let Some(p) = pick {
             self.open_recent(&p);
         }
-    }
-
-    /// The recent files as menu entries; returns the one picked.
-    fn recent_menu(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
-        if self.recent.files.is_empty() {
-            ui.label(egui::RichText::new("No recent files").weak());
-            return None;
-        }
-        let mut pick = None;
-        for path in &self.recent.files {
-            if ui
-                .button(display_name(path))
-                .on_hover_text(path.display().to_string())
-                .clicked()
-            {
-                pick = Some(path.clone());
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui.button("Clear the list").clicked() {
-            self.recent.clear();
-            ui.close();
-        }
-        pick
     }
 
     fn draw_pages(&mut self, ui: &egui::Ui, origin: Pos2, viewport: Rect) {
@@ -2398,6 +2480,21 @@ impl Viewer {
                     })
                     .collect()
             };
+            if o.show_guides
+                && self.redaction.is_none()
+                && let Some(guides) = &o.guides
+                && let Some(crop) = o
+                    .doc
+                    .pages()
+                    .ok()
+                    .and_then(|pages| pages.get(page))
+                    .map(|page| page.crop_box)
+            {
+                guides.paint(&page_painter, crop, |point| {
+                    let p = t.apply(point);
+                    min + Vec2::new((p.x - r.x) as f32, (p.y - r.y) as f32)
+                });
+            }
             if let Some(text) = o.text.get(&page) {
                 for (i, hit) in self.search.hits.iter().enumerate() {
                     if hit.page != page {
@@ -2605,15 +2702,13 @@ impl Viewer {
             self.zoom_by(f64::from(zoom_delta).sqrt(), anchor);
         }
 
-        if self.redaction_pointer(ui, response, to_layout)
-            || self.detect_pointer(ui, response, origin)
-        {
-            return;
-        }
         let at = response
             .interact_pointer_pos()
             .or(response.hover_pos())
             .map(to_layout);
+        if self.geometry_pointer(ui, response, origin) {
+            return;
+        }
         if response.secondary_clicked()
             && let Some(p) = response.interact_pointer_pos()
         {
@@ -2622,7 +2717,12 @@ impl Viewer {
             self.menu_target_at(lx, ly);
         }
         response.context_menu(|ui| self.context_menu(ui));
-        if self.annot_pointer(ui, response, at) {
+        if self.redaction_pointer(ui, response, to_layout)
+            || self.detect_pointer(ui, response, origin)
+        {
+            return;
+        }
+        if self.box_pointer(ui, response, origin) || self.annot_pointer(ui, response, at) {
             return;
         }
         if self.color_pointer(ui, response, response.hover_pos().map(to_layout))
@@ -2726,6 +2826,9 @@ impl eframe::App for Viewer {
         self.take_handovers();
         self.window_ui(ui, Some(frame));
         self.show_windows(&ctx);
+        if !self.quit || !self.closing {
+            self.store_workspace();
+        }
     }
 }
 
@@ -2756,23 +2859,21 @@ impl Viewer {
         if self.locked.is_none() {
             self.locked = self.locked_next.pop_front();
         }
+        self.restore_workspace_tick();
         self.finish_saves();
         self.receive();
-        self.start_automatic_read(&ctx);
+        if !self.project_canvas_active() {
+            self.start_automatic_read(&ctx);
+        }
         if self.confirm.is_none() {
-            self.annot_keys(&ctx);
+            if !self.project_canvas_active() {
+                self.annot_keys(&ctx);
+            }
             self.tab_keys(&ctx);
             self.keyboard();
         }
 
-        let mut title_bar = egui::Rangef::new(0.0, 0.0);
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(2.0);
-            let top = ui.cursor().top();
-            title_bar = egui::Rangef::new(top, top + controls::HEIGHT);
-            self.toolbar(ui);
-            ui.add_space(2.0);
-        });
+        let title_bar = self.tab_bar(ui);
         #[cfg(target_os = "macos")]
         if let Some(frame) = frame {
             self.place_traffic_lights(frame, title_bar);
@@ -2780,20 +2881,29 @@ impl Viewer {
         #[cfg(not(target_os = "macos"))]
         let _ = (frame, title_bar);
         self.organize_window(&ctx);
-        self.tab_bar(ui);
+        self.scan_cleanup_window(&ctx);
+        self.compare_window(&ctx);
+        self.navigation_window(&ctx);
         self.update_tick(&ctx);
         self.redaction_bar(ui);
         self.tool_bar(ui);
+        self.geometry_bar(ui);
         self.fields_bar(ui);
         self.safety_notice(ui);
-        if self.settings.sidebar {
-            self.sidebar_panel(ui);
+        self.tools_sidebar(ui);
+        if !self.project_canvas_active() {
+            if self.settings.sidebar {
+                self.sidebar_panel(ui);
+            }
+            if self.inspector.open {
+                self.inspector_panel(ui);
+            }
+            self.comments_panel(ui);
         }
-        if self.inspector.open {
-            self.inspector_panel(ui);
-        }
-        self.comments_panel(ui);
         let pages = egui::CentralPanel::no_frame().show(ui, |ui| {
+            if self.project_canvas(ui) {
+                return;
+            }
             if self.organize.grid {
                 egui::Frame::new()
                     .fill(ui.visuals().panel_fill)
@@ -2803,7 +2913,9 @@ impl Viewer {
                 self.page_view(ui);
             }
         });
-        self.find_bar_ui(&ctx, pages.response.rect);
+        if !self.project_canvas_active() {
+            self.find_bar_ui(&ctx, pages.response.rect);
+        }
         self.toasts(&ctx);
         if self.show_warnings {
             self.warnings_window(&ctx);
@@ -2817,10 +2929,13 @@ impl Viewer {
         self.print_window(&ctx);
         self.download_progress(&ctx);
         self.pad_window(&ctx);
+        self.annotation_box_window(&ctx);
+        self.geometry_text_window(&ctx);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);
         self.checkpoint_recovery(&ctx);
         self.poll_signatures(&ctx);
+        self.poll_convert(&ctx);
         self.security_window(&ctx);
     }
 }
@@ -2864,20 +2979,41 @@ impl Open {
     }
 
     fn has_unsaved_changes(&self) -> bool {
-        self.recovery.restored()
+        self.new_pdf
+            || self.canvas.as_ref().is_some_and(creator::Canvas::dirty)
+            || self.recovery.restored()
             || self.session.is_dirty()
             || self.form.as_ref().is_some_and(|form| form.is_editing())
     }
 }
 
-fn page_hits(text: &PageText, page: usize, query: &str) -> Vec<std::ops::Range<usize>> {
-    atelier_view::find_in_page(text, page, query)
-        .into_iter()
-        .map(|hit| hit.glyphs)
-        .collect()
-}
-
 impl Search {
+    fn page_hits(&self, text: &PageText, page: usize) -> Vec<std::ops::Range<usize>> {
+        self.pattern
+            .as_ref()
+            .map_or_else(
+                || atelier_view::find_in_page(text, page, &self.query),
+                |pattern| pattern.find_in_page(text, page),
+            )
+            .into_iter()
+            .map(|hit| hit.glyphs)
+            .collect()
+    }
+
+    fn replace_redaction_page(
+        &mut self,
+        layout: &Layout,
+        page: usize,
+        text: &PageText,
+        hits: &[std::ops::Range<usize>],
+    ) {
+        if let Some(matches) = &mut self.redaction_matches {
+            let start = matches.partition_point(|hit| hit.page < page);
+            let end = start + matches[start..].partition_point(|hit| hit.page == page);
+            matches.splice(start..end, redact::find_matches(layout, page, text, hits));
+        }
+    }
+
     fn replace_page(
         &mut self,
         page: usize,

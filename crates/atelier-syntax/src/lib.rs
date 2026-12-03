@@ -22,7 +22,7 @@ mod write;
 mod xref;
 
 pub use content::{ContentParser, Operation, read_inline_image};
-pub use crypt::Access;
+pub use crypt::{Access, Permissions};
 pub use decode::{DecodedStream, ImageFilter};
 pub use document::Document;
 pub use error::{Error, Result};

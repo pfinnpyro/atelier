@@ -28,6 +28,7 @@ pub enum XrefEntry {
 pub(crate) struct XrefTable {
     pub entries: HashMap<u32, XrefEntry>,
     pub trailer: Dict,
+    pub has_encryption_entry: bool,
 }
 
 impl XrefTable {
@@ -63,14 +64,16 @@ pub(crate) fn read_from(data: &[u8], shift: usize, start: usize) -> Result<XrefT
             }
         })?;
         table.merge_older(entries);
+        table.has_encryption_entry |= trailer.contains_key(b"Encrypt");
 
         // Hybrid files: the table's /XRefStm stream comes before /Prev.
         if let Some(stm) = trailer.get(b"XRefStm").and_then(Object::as_i64) {
-            if let Ok((entries, _)) = usize::try_from(stm)
+            if let Ok((entries, hybrid_trailer)) = usize::try_from(stm)
                 .map_err(|_| Error::Structure("bad /XRefStm".into()))
                 .and_then(|o| read_section(data, o))
             {
                 table.merge_older(entries);
+                table.has_encryption_entry |= hybrid_trailer.contains_key(b"Encrypt");
             }
         }
 

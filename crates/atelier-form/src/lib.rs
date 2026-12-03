@@ -9,6 +9,7 @@ mod appearance;
 mod da;
 mod detect;
 mod fill;
+mod navigation;
 mod new_field;
 mod pages;
 mod profile;
@@ -20,17 +21,22 @@ mod text_layer;
 mod traits;
 mod xfa;
 mod xml;
+mod xmp;
 
 use std::collections::{HashMap, HashSet};
 
 use atelier_syntax::{Dict, Document, ObjRef, Object, Rect, Result};
 
-pub use annots::{Markup, NOTE_SIZE, NewAnnot, Review, annotation_date, line_quads};
+pub use annots::{
+    BoxContent, Graphic, Markup, NOTE_SIZE, NewAnnot, Review, add_display_stamp, annotation_date,
+    box_text_fits, line_quads,
+};
 pub use da::DefaultAppearance;
 pub use detect::{
     Detected, PageInput, Source, Suggestion, Table, TableCell, detect, detect_page, lines_in_pixmap,
 };
 pub use fill::FillWarning;
+pub use navigation::{PageNumberStyle, page_labels};
 pub use new_field::{CheckMark, NewField, NewFieldKind};
 pub use pages::PageSlot;
 pub use profile::{

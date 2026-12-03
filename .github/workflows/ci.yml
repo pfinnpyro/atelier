@@ -57,3 +57,34 @@ jobs:
           cargo test -p atelier-pgp -p atelier-cli --features atelier-pgp/fips,atelier-cli/fips
       - name: PDF repair and render smoke corpus
         run: python tools/qa_pdf_edges.py "${{ runner.temp }}/atelier-pdf-qa"
+
+  dotnet:
+    # Builds atelier.dll, runs the .NET tests against it and packs the NuGet
+    # package. The package is kept as a build artifact for each run.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: ./dotnet/build-native.ps1 -IncludeIntake -RequireClean
+        shell: pwsh
+      - name: C# bindings match the Rust code
+        run: git diff --exit-code -- dotnet/src/Atelier.Net.Core/Interop/NativeMethods.g.cs
+      - name: Test .NET bindings and intake worker
+        shell: pwsh
+        run: |
+          $env:ATELIER_INTAKE_TEST_WORKER = (Resolve-Path target/x86_64-pc-windows-msvc/release/atelier.exe).Path
+          rustc dotnet/tests/stall-worker.rs -o target/atelier-stall-worker.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:ATELIER_INTAKE_STALL_WORKER = (Resolve-Path target/atelier-stall-worker.exe).Path
+          dotnet test dotnet -c Release
+      - run: dotnet pack dotnet/Atelier.Net.sln -c Release -o out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Atelier.Net-nupkg
+          path: |
+            out/*.nupkg
+            target/x86_64-pc-windows-msvc/release/atelier.exe

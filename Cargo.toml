@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "1.2.2"
+version = "1.3.0-beta.2"
 edition = "2024"
 rust-version = "1.85"
 publish = false
@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 atelier-color = { path = "crates/atelier-color" }
 atelier-crypto = { path = "crates/atelier-crypto" }
+atelier-convert = { path = "crates/atelier-convert" }
 atelier-filters = { path = "crates/atelier-filters" }
 atelier-font = { path = "crates/atelier-font" }
 atelier-form = { path = "crates/atelier-form" }

@@ -1,0 +1,19 @@
+[package]
+name = "atelier-convert"
+description = "Turns Word documents into PDFs with Atelier's own readers and layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+atelier-filters.workspace = true
+atelier-font.workspace = true
+atelier-syntax.workspace = true
+
+[dev-dependencies]
+atelier-render.workspace = true
+
+[lints]
+workspace = true

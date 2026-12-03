@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
@@ -9,6 +8,7 @@ use eframe::egui::{self, Rect};
 use super::Viewer;
 
 mod canvas;
+pub(super) use canvas::image_quad_at;
 mod vector;
 
 type Marks = BTreeMap<usize, Vec<Rect>>;
@@ -30,8 +30,76 @@ pub(super) struct Redaction {
     history: Vec<Vec<(usize, usize)>>,
     drag: Option<canvas::Drag>,
     tool: canvas::Tool,
+    table_page: Option<canvas::TablePage>,
+    find_open: bool,
+    find_query: String,
+    find_pattern: bool,
+    find_error: Option<String>,
     saving: Option<mpsc::Receiver<std::result::Result<PathBuf, String>>>,
     mode: ExportMode,
+}
+
+pub(super) struct FindMatch {
+    pub(super) page: usize,
+    excerpt: String,
+    zones: Vec<Rect>,
+    checked: bool,
+}
+
+pub(super) fn find_matches(
+    layout: &atelier_view::Layout,
+    page: usize,
+    text: &atelier_render::PageText,
+    hits: &[std::ops::Range<usize>],
+) -> Vec<FindMatch> {
+    hits.iter()
+        .filter_map(|range| {
+            let glyphs = text.glyphs.get(range.clone())?;
+            let zones = canvas::glyph_zones(layout, page, glyphs);
+            if zones.is_empty() {
+                return None;
+            }
+            let before = range.start.saturating_sub(24);
+            let after = range.end.saturating_add(24).min(text.glyphs.len());
+            let excerpt = format!(
+                "{} [{}] {}",
+                text.plain_text_range(before, range.start).0,
+                text.plain_text_range(range.start, range.end).0,
+                text.plain_text_range(range.end, after).0,
+            )
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+            Some(FindMatch {
+                page,
+                excerpt,
+                zones,
+                checked: false,
+            })
+        })
+        .collect()
+}
+
+fn checked_marks(matches: &[FindMatch]) -> Marks {
+    let mut marks = Marks::new();
+    for hit in matches.iter().filter(|hit| hit.checked) {
+        marks
+            .entry(hit.page)
+            .or_default()
+            .extend_from_slice(&hit.zones);
+    }
+    marks
+}
+
+impl Redaction {
+    pub(super) fn has_marks(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    pub(super) fn park(&mut self) {
+        self.drag = None;
+        self.table_page = None;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,15 +123,8 @@ fn name(value: &str) -> Object {
 
 // Start with an empty object graph so there is no source catalog, metadata,
 // resource stream, attachment, action or incremental revision to carry over.
-fn empty_pdf() -> Result<Document> {
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let catalog = pdf.len();
-    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    let pages = pdf.len();
-    pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
-    let start = pdf.len();
-    write!(&mut pdf, "xref\n0 3\n0000000000 65535 f \n{catalog:010} 00000 n \n{pages:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").unwrap();
-    Document::open(pdf)
+pub(super) fn empty_pdf() -> Result<Document> {
+    Document::empty()
 }
 
 fn image_page(
@@ -355,6 +416,19 @@ fn set_page_tree(update: &mut Update<'_>, kids: Vec<Object>) {
 }
 
 impl Viewer {
+    pub(super) fn has_redaction_marks(&self) -> bool {
+        self.redaction.as_ref().is_some_and(Redaction::has_marks)
+    }
+
+    pub(super) fn discard_redaction(&mut self) {
+        self.redaction = None;
+        self.selection = None;
+        if self.search.redaction_matches.is_some() {
+            self.pool.stop_search();
+            self.search = super::Search::default();
+        }
+    }
+
     pub(super) fn undo_redaction_mark(&mut self) {
         if let Some(redaction) = &mut self.redaction
             && redaction.saving.is_none()
@@ -384,6 +458,9 @@ impl Viewer {
         if self.organize.grid {
             self.toggle_page_grid();
         }
+        self.set_tool(super::annotate::Tool::Select);
+        self.scan_cleanup = None;
+        self.geometry = Default::default();
         self.close_detect();
         self.selection = None;
         self.selecting = false;
@@ -393,6 +470,11 @@ impl Viewer {
             history: Vec::new(),
             drag: None,
             tool: canvas::Tool::Area,
+            table_page: None,
+            find_open: false,
+            find_query: String::new(),
+            find_pattern: false,
+            find_error: None,
             saving: None,
             mode: ExportMode::Vector,
         });
@@ -426,20 +508,23 @@ impl Viewer {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if redaction.saving.is_none() && !Arc::ptr_eq(&redaction.source, &open.doc) {
-            self.notice =
-                Some("The document changed. Open redaction again to place new marks.".into());
-            self.selection = None;
-            return;
-        }
+        let source_changed = !Arc::ptr_eq(&redaction.source, &open.doc);
         let mut close = false;
         let mut export = false;
         egui::Panel::top("secure-redaction").show(panel, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            super::controls::wrapped_tool_row(ui, |ui| {
                 ui.strong("Redaction");
                 if redaction.saving.is_some() {
                     ui.spinner();
-                    ui.label("Verifying and saving?");
+                    ui.label("Verifying and saving…");
+                    return;
+                }
+                if source_changed {
+                    ui.add(
+                        egui::Label::new("The document changed. Export is unavailable for these selections.")
+                            .wrap(),
+                    );
+                    close = ui.button("Exit redaction").clicked();
                     return;
                 }
                 for tool in canvas::Tool::ALL {
@@ -452,7 +537,15 @@ impl Viewer {
                         self.selection = None;
                     }
                 }
-                ui.separator();
+                if ui.button("Find text…").clicked() {
+                    redaction.find_open = true;
+                }
+                let count = redaction.history.len();
+                ui.label(match count {
+                    0 => "No selections".into(),
+                    1 => "1 selection".into(),
+                    _ => format!("{count} selections"),
+                });
                 if ui
                     .add_enabled(
                         !redaction.history.is_empty(),
@@ -465,15 +558,20 @@ impl Viewer {
                 egui::ComboBox::from_id_salt("redaction-export")
                     .selected_text(redaction.mode.label())
                     .show_ui(ui, |ui| {
-                        for mode in [ExportMode::Vector, ExportMode::Raster] {
-                            ui.selectable_value(&mut redaction.mode, mode, mode.label());
+                        for (mode, help) in [
+                            (ExportMode::Vector, "Keeps supported content searchable and stops if it cannot be safely rebuilt."),
+                            (ExportMode::Raster, "Rebuilds each page as an image. Text cannot be selected or searched."),
+                        ] {
+                            ui.selectable_value(&mut redaction.mode, mode, mode.label())
+                                .on_hover_text(help);
                         }
                     });
                 export = ui
                     .add_enabled(
                         !redaction.history.is_empty(),
-                        egui::Button::new("Export redacted copy?"),
+                        egui::Button::new("Export copy…"),
                     )
+                    .on_hover_text("Save a verified redacted PDF as a separate file")
                     .clicked();
                 close = ui.button("Exit redaction").clicked();
             });
@@ -527,17 +625,402 @@ impl Viewer {
                 }
             }
         }
+        if redaction.find_open
+            && !source_changed
+            && redaction.saving.is_none()
+            && self.confirm.is_none()
+        {
+            self.redaction_find(&ctx, &mut redaction);
+        }
+        self.redaction = Some(redaction);
         if close {
-            self.selection = None;
-        } else {
-            self.redaction = Some(redaction);
+            if self.has_redaction_marks() {
+                self.confirm = Some(super::Pending::ExitRedaction);
+            } else {
+                self.discard_redaction();
+            }
+        }
+    }
+    fn redaction_find(&mut self, ctx: &egui::Context, draft: &mut Redaction) {
+        let query = &mut draft.find_query;
+        let mut find = false;
+        let mut apply = false;
+        let mut close = false;
+        egui::Modal::new(egui::Id::unique("redaction-find")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 42.0).clamp(180.0, 480.0));
+            ui.heading("Find text to redact");
+            ui.weak("Search uses the PDF text and available OCR.");
+            ui.checkbox(&mut draft.find_pattern, "Regular expression");
+            let hint = if draft.find_pattern {
+                "Pattern"
+            } else {
+                "Word or phrase"
+            };
+            let input = ui.add(
+                egui::TextEdit::singleline(query)
+                    .hint_text(hint)
+                    .char_limit(2000),
+            );
+            if let Some(error) = &draft.find_error {
+                ui.label(error);
+            }
+            find = ui.button("Find matches").clicked()
+                || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            let current = query.trim() == self.search.query
+                && draft.find_pattern == self.search.pattern.is_some();
+            if current && let Some(matches) = &mut self.search.redaction_matches {
+                if self.search.done {
+                    ui.label(format!("{} matches", matches.len()));
+                } else {
+                    ui.label(format!(
+                        "Searching… {} pages checked",
+                        self.search.pages_done
+                    ));
+                }
+                if !matches.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Select all").clicked() {
+                            matches.iter_mut().for_each(|hit| hit.checked = true);
+                        }
+                        if ui.button("Clear selection").clicked() {
+                            matches.iter_mut().for_each(|hit| hit.checked = false);
+                        }
+                    });
+                    egui::ScrollArea::vertical()
+                        .max_height((ctx.content_rect().height() * 0.4).min(280.0))
+                        .show(ui, |ui| {
+                            for hit in matches.iter_mut() {
+                                ui.checkbox(
+                                    &mut hit.checked,
+                                    format!("Page {} · {}", hit.page + 1, hit.excerpt),
+                                );
+                            }
+                        });
+                    apply = ui
+                        .add_enabled(
+                            self.search.done && matches.iter().any(|hit| hit.checked),
+                            egui::Button::new("Mark selected matches"),
+                        )
+                        .clicked();
+                }
+            }
+            close = ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        if find && !query.trim().is_empty() {
+            let pattern = if draft.find_pattern {
+                match atelier_view::SearchPattern::new(query.trim()) {
+                    Ok(pattern) => Some(pattern),
+                    Err(_) => {
+                        draft.find_error = Some(
+                            "Invalid regular expression. Check its syntax and try again.".into(),
+                        );
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            draft.find_error = None;
+            self.start_search_with_pattern(query.trim().to_owned(), pattern);
+            self.search.redaction_matches = Some(Vec::new());
+        } else if apply && let Some(matches) = &mut self.search.redaction_matches {
+            draft.add(checked_marks(matches));
+            matches.iter_mut().for_each(|hit| hit.checked = false);
+            draft.find_open = false;
+        } else if close {
+            draft.find_open = false;
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::quality_tests::{fixture, toolbar_click, toolbar_control_bounds};
     use super::*;
+
+    fn draft_viewer() -> Viewer {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut viewer = Viewer::blank(
+            ctx,
+            crate::settings::Settings {
+                check_updates: false,
+                orient_on_open: false,
+                ocr: false,
+                ..Default::default()
+            },
+        );
+        viewer.open_bytes(fixture(1), "Draft.pdf".into(), None);
+        viewer.open_redaction();
+        let draft = viewer.redaction.as_mut().unwrap();
+        draft.marks.insert(
+            0,
+            vec![Rect::from_min_max(
+                egui::pos2(0.1, 0.2),
+                egui::pos2(0.5, 0.3),
+            )],
+        );
+        draft.history.push(vec![(0, 0)]);
+        draft.mode = ExportMode::Raster;
+        viewer
+    }
+
+    #[test]
+    fn redacted_copies_do_not_retain_editable_project_source() {
+        let source =
+            Document::open(crate::app::creator::project_fixture("Private project text")).unwrap();
+        let marks = Marks::from([(
+            0,
+            vec![Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0))],
+        )]);
+        for bytes in [
+            vector::vector_copy(&source, &marks).unwrap(),
+            raster_copy(&source, &marks).unwrap(),
+        ] {
+            let output = Document::open(bytes).unwrap();
+            assert!(output.catalog().unwrap().get(b"AtelierProject").is_none());
+            assert!(output.catalog().unwrap().get(b"AtelierLayout").is_none());
+        }
+    }
+
+    #[test]
+    fn context_actions_pick_embedded_image_pixels_and_add_text_and_image_marks() {
+        use atelier_raster::Point;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut viewer = Viewer::blank(
+            ctx.clone(),
+            crate::settings::Settings {
+                check_updates: false,
+                orient_on_open: false,
+                ocr: false,
+                ..Default::default()
+            },
+        );
+        let base = empty_pdf().unwrap();
+        let mut update = base.update();
+        let (image, _) = image_page(
+            &mut update,
+            vec![255, 0, 0, 0, 255, 0],
+            [2, 1],
+            [200.0, 200.0],
+            vec![],
+        );
+        set_page_tree(&mut update, vec![Object::Reference(image.page)]);
+        viewer.open_bytes(
+            update.to_compact_bytes(&HashSet::new()).unwrap(),
+            "Image.pdf".into(),
+            None,
+        );
+        let open = viewer.open.as_ref().unwrap();
+        let page = &open.doc.pages().unwrap()[0];
+        let point = Point::new(100.0, 100.0);
+        let picked = atelier_render::image_at(&open.doc, page, point)
+            .unwrap()
+            .unwrap();
+        assert_eq!((picked.width, picked.height), (2, 1));
+        assert_eq!(picked.data, [255, 0, 0, 255, 0, 255, 0, 255]);
+
+        let draw_menu = |viewer: &mut Viewer, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(280.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| viewer.context_menu(ui),
+            );
+            output.textures_delta.clear();
+            toolbar_control_bounds(&output)
+        };
+        let p = open.layout.user_to_layout(0).unwrap().apply(point);
+        viewer.menu_target_at(p.x, p.y);
+        let bounds = draw_menu(&mut viewer, vec![]);
+        assert!(bounds.contains_key("Copy image") && bounds.contains_key("Save image as PNG…"));
+        draw_menu(&mut viewer, toolbar_click(bounds["Redact image"].center()));
+        assert!(viewer.has_redaction_marks());
+        assert_eq!(viewer.redaction.as_ref().unwrap().marks[&0].len(), 1);
+
+        viewer.open_bytes(fixture(1), "Text.pdf".into(), None);
+        let open = viewer.open.as_mut().unwrap();
+        let page = &open.doc.pages().unwrap()[0];
+        let text = Arc::new(atelier_render::extract_text(&open.doc, page).unwrap());
+        let point = text.glyphs[0]
+            .quad
+            .iter()
+            .copied()
+            .fold(Point::new(0.0, 0.0), |a, b| a + b)
+            * 0.25;
+        viewer.selection = Some(atelier_view::Selection {
+            anchor: atelier_view::Caret { page: 0, index: 0 },
+            focus: atelier_view::Caret {
+                page: 0,
+                index: text.glyphs.len(),
+            },
+        });
+        let p = open.layout.user_to_layout(0).unwrap().apply(point);
+        open.text.insert(0, text);
+        viewer.menu_target_at(p.x, p.y);
+        let bounds = draw_menu(&mut viewer, vec![]);
+        draw_menu(
+            &mut viewer,
+            toolbar_click(bounds["Redact selected text"].center()),
+        );
+        assert!(viewer.has_redaction_marks());
+        assert!(viewer.selection.is_none());
+    }
+
+    #[test]
+    fn find_and_mark_only_reviewed_matches_across_pages() {
+        check_reviewed_matches("search fixture", false);
+        check_reviewed_matches(r"search\s+fixture", true);
+    }
+
+    fn check_reviewed_matches(query: &str, pattern: bool) {
+        let mut viewer = draft_viewer();
+        viewer.open_bytes(fixture(2), "Two pages.pdf".into(), None);
+        viewer.open_redaction();
+        let ctx = viewer.ctx.clone();
+        let draw = |viewer: &mut Viewer, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| viewer.redaction_bar(ui),
+            );
+            output.textures_delta.clear();
+            toolbar_control_bounds(&output)
+        };
+        let layout = draw(&mut viewer, vec![]);
+        draw(&mut viewer, toolbar_click(layout["Find text…"].center()));
+        let draft = viewer.redaction.as_mut().unwrap();
+        draft.find_query = query.into();
+        draft.find_pattern = pattern;
+        let dialog = draw(&mut viewer, vec![]);
+        draw(&mut viewer, toolbar_click(dialog["Find matches"].center()));
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !viewer.search.done {
+            assert!(
+                std::time::Instant::now() < limit,
+                "redaction search did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            viewer.receive();
+        }
+        let matches = viewer.search.redaction_matches.as_ref().unwrap();
+        assert_eq!(
+            matches.iter().map(|hit| hit.page).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert!(checked_marks(matches).is_empty());
+        let dialog = draw(&mut viewer, vec![]);
+        let first = dialog
+            .iter()
+            .find(|(label, _)| label.starts_with("Page 1 ·"))
+            .unwrap()
+            .1;
+        draw(&mut viewer, toolbar_click(first.center()));
+        let dialog = draw(&mut viewer, vec![]);
+        draw(
+            &mut viewer,
+            toolbar_click(dialog["Mark selected matches"].center()),
+        );
+        let draft = viewer.redaction.as_ref().unwrap();
+        assert!(draft.has_marks());
+        assert_eq!(draft.marks.keys().copied().collect::<Vec<_>>(), [0]);
+        let copy =
+            Document::open(vector::vector_copy(&draft.source, &draft.marks).unwrap()).unwrap();
+        let pages = copy.pages().unwrap();
+        let contents = |i: usize| {
+            atelier_render::extract_text(&copy, &pages[i])
+                .unwrap()
+                .plain_text()
+        };
+        assert!(!contents(0).contains("search fixture"));
+        assert!(contents(1).contains("search fixture"));
+        viewer.undo_redaction_mark();
+        assert!(!viewer.has_redaction_marks());
+    }
+
+    #[test]
+    fn pending_redactions_follow_their_tab_and_keep_undo_history() {
+        let mut viewer = draft_viewer();
+        let original = viewer.redaction.as_ref().unwrap().marks.clone();
+        viewer.confirm = Some(crate::app::Pending::ExitRedaction);
+        viewer.open_bytes(fixture(1), "Other.pdf".into(), None);
+        assert!(viewer.redaction.is_none());
+        assert!(viewer.confirm.is_none());
+        assert!(viewer.has_unsaved());
+        assert!(viewer.update_has_unsaved_work());
+        let moved = viewer.take_tab(0).unwrap();
+        viewer.insert_tab(moved, 1);
+        viewer.switch_to(0);
+        assert!(viewer.redaction.is_none());
+        viewer.switch_to(1);
+        let draft = viewer.redaction.as_ref().unwrap();
+        assert_eq!(draft.marks, original);
+        assert!(draft.mode == ExportMode::Raster);
+        viewer.undo_redaction_mark();
+        assert!(!viewer.has_redaction_marks());
+    }
+
+    #[test]
+    fn exiting_redaction_and_closing_a_background_tab_require_discard_confirmation() {
+        let mut viewer = draft_viewer();
+        let ctx = viewer.ctx.clone();
+        let draw = |viewer: &mut Viewer, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    viewer.redaction_bar(ui);
+                    viewer.confirm_window(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            toolbar_control_bounds(&output)
+        };
+        let layout = draw(&mut viewer, vec![]);
+        draw(
+            &mut viewer,
+            toolbar_click(layout["Exit redaction"].center()),
+        );
+        let dialog = draw(&mut viewer, vec![]);
+        assert!(viewer.has_redaction_marks());
+        draw(
+            &mut viewer,
+            toolbar_click(dialog["Keep selections"].center()),
+        );
+        assert!(viewer.confirm.is_none());
+        assert!(viewer.has_redaction_marks());
+
+        viewer.open_bytes(fixture(1), "Other.pdf".into(), None);
+        viewer.request_close_tab(0);
+        let dialog = draw(&mut viewer, vec![]);
+        assert_eq!(viewer.tabs.len(), 2);
+        assert!(viewer.has_redaction_marks());
+        draw(
+            &mut viewer,
+            toolbar_click(dialog["Discard selections"].center()),
+        );
+        assert_eq!(viewer.tabs.len(), 1);
+        assert_eq!(viewer.open.as_ref().unwrap().name, "Other.pdf");
+        assert!(viewer.confirm.is_none());
+    }
 
     #[test]
     fn verification_rejects_unmasked_pixels_and_catalog_metadata() {

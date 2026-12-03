@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Version>0.4.0</Version>
+    <Authors>pfinnpyro</Authors>
+    <Description>Bounded, out-of-process intake of unencrypted PDFs using the Atelier CLI.</Description>
+  </PropertyGroup>
+</Project>

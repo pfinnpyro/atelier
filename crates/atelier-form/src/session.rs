@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use atelier_render::PageText;
-use atelier_syntax::{Dict, Document, ObjRef, Object, Page, Result, Update};
+use atelier_syntax::{Dict, Document, Name, ObjRef, Object, Page, PdfString, Result, Update};
 
 use crate::pages::{self, Copier, PageSlot};
 use crate::{FieldKind, FillWarning, Form, NewAnnot, Value, Widget};
@@ -21,10 +21,13 @@ pub struct Built {
     pub warnings: Vec<FillWarning>,
 }
 
+#[derive(Clone)]
 pub struct Session {
     pub(crate) base: Arc<Document>,
     history: crate::revisions::History,
+    edit_serial: u64,
     savepoint: Arc<Document>,
+    metadata: Option<Dict>,
     /// The file's form, followed by the fields added since.
     pub(crate) base_form: Option<Form>,
     /// How many of the form's fields are the file's own.
@@ -36,8 +39,9 @@ pub struct Session {
     pub(crate) edits: Vec<(usize, Value)>,
     /// The pages, in order: where each comes from.
     pub(crate) order: Vec<PageSlot>,
+    pub(crate) navigation: crate::navigation::Navigation,
     /// Files whose pages were added.
-    files: Vec<Arc<Document>>,
+    pub(crate) files: Vec<Arc<Document>>,
     /// Pages turned to a new /Rotate.
     rotations: BTreeMap<PageSlot, u16>,
     /// Turns that do not count as unsaved changes (made by auto-orient
@@ -50,7 +54,7 @@ pub struct Session {
     annots: Vec<(PageSlot, NewAnnot)>,
     review_edits: BTreeMap<(PageSlot, usize), crate::Review>,
     removed_annots: BTreeSet<(PageSlot, usize)>,
-    annot_history: Vec<AnnotSnapshot>,
+    annot_history: Vec<Arc<AnnotSnapshot>>,
     /// Fields shown (false) or hidden (true) by form scripts, by index.
     pub(crate) hidden: BTreeMap<usize, bool>,
     pub(crate) styles: BTreeMap<usize, crate::FieldStyle>,
@@ -61,6 +65,7 @@ pub struct Session {
     pub(crate) document_mark: Option<crate::CheckMark>,
 }
 
+#[derive(Clone)]
 struct AnnotSnapshot {
     page: PageSlot,
     annots: Vec<(PageSlot, NewAnnot)>,
@@ -84,8 +89,11 @@ impl Session {
         let base_form = Form::load(&base).ok().flatten();
         Self {
             order: own_order(&base),
+            navigation: Default::default(),
             savepoint: base.clone(),
+            metadata: None,
             history: crate::revisions::History::load(&base),
+            edit_serial: 0,
             own_fields: base_form.as_ref().map_or(0, |f| f.fields.len()),
             added: Vec::new(),
             base_form,
@@ -219,7 +227,11 @@ impl Session {
         after: String,
         page: Option<usize>,
     ) {
+        self.edit_serial = self.edit_serial.wrapping_add(1);
         self.history.touch(target, before, after, page);
+    }
+    pub fn edit_serial(&self) -> u64 {
+        self.edit_serial
     }
     fn review_summary(review: &crate::Review) -> String {
         format!(
@@ -243,7 +255,14 @@ impl Session {
             crate::Markup::TextLine { strike, .. } => {
                 if *strike { "Strikeout" } else { "Underline" }.into()
             }
+            crate::Markup::Box { content, .. } => match content {
+                crate::BoxContent::Rectangle => "Rectangle",
+                crate::BoxContent::Ellipse => "Ellipse",
+                crate::BoxContent::Text(_) => "Text box",
+            }
+            .into(),
             crate::Markup::Ink { .. } => "Ink / signature".into(),
+            crate::Markup::Graphic { kind, .. } => format!("{kind:?}"),
         }
     }
 
@@ -301,6 +320,44 @@ impl Session {
         }
     }
 
+    /// Replaces an added annotation in one undoable edit.
+    pub fn replace_annot(&mut self, index: usize, annot: NewAnnot) -> Option<usize> {
+        let (index, slot, page) = self
+            .annots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (slot, _))| {
+                Some((index, *slot, self.order.iter().position(|s| s == slot)?))
+            })
+            .nth(index)?;
+        self.remember_annots(slot);
+        let before = Self::annot_summary(&self.annots[index].1);
+        self.touch(
+            format!("Edit annotation on page {}", page + 1),
+            before,
+            Self::annot_summary(&annot),
+            Some(page),
+        );
+        self.annots[index].1 = annot;
+        Some(page)
+    }
+
+    /// Replaces an original annotation in one undoable edit.
+    pub fn replace_saved_annot(&mut self, page: usize, ordinal: usize, annot: NewAnnot) {
+        if let Some(&slot) = self.order.get(page) {
+            self.remember_annots(slot);
+            self.touch(
+                format!("Edit saved annotation on page {}", page + 1),
+                String::new(),
+                Self::annot_summary(&annot),
+                Some(page),
+            );
+            self.removed_annots.insert((slot, ordinal));
+            self.review_edits.remove(&(slot, ordinal));
+            self.annots.push((slot, annot));
+        }
+    }
+
     /// Maps a visible saved-annotation ordinal back to the original array.
     pub fn original_annot_ordinal(&self, page: usize, visible: usize) -> Option<usize> {
         let slot = *self.order.get(page)?;
@@ -315,6 +372,12 @@ impl Session {
             self.remember_annots(slot);
             self.removed_annots.insert((slot, ordinal));
             self.review_edits.remove(&(slot, ordinal));
+            self.touch(
+                format!("Remove annotation {ordinal} ({slot:?})"),
+                "Present".into(),
+                "Removed".into(),
+                Some(page),
+            );
         }
     }
 
@@ -363,12 +426,12 @@ impl Session {
     }
 
     fn remember_annots(&mut self, page: PageSlot) {
-        self.annot_history.push(AnnotSnapshot {
+        self.annot_history.push(Arc::new(AnnotSnapshot {
             page,
             annots: self.annots.clone(),
             reviews: self.review_edits.clone(),
             removed: self.removed_annots.clone(),
-        });
+        }));
         // Bound history memory for long review sessions.
         if self.annot_history.len() > 100 {
             self.annot_history.remove(0);
@@ -377,7 +440,7 @@ impl Session {
 
     /// Undoes the most recent annotation addition, removal or review edit.
     pub fn undo_annot(&mut self) -> Option<usize> {
-        let old = self.annot_history.pop()?;
+        let old = Arc::unwrap_or_clone(self.annot_history.pop()?);
         self.touch(
             format!("Undo annotation edit ({:?})", old.page),
             String::new(),
@@ -405,6 +468,30 @@ impl Session {
             page,
         );
         self.order.iter().position(|s| *s == slot)
+    }
+
+    pub fn transform_added_annot(
+        &mut self,
+        index: usize,
+        transform: atelier_raster::Transform,
+    ) -> Option<usize> {
+        let slot = self.annots.get(index)?.0;
+        let page = self.order.iter().position(|s| *s == slot)?;
+        if !transform.to_array().into_iter().all(f64::is_finite) || transform.determinant() <= 0.0 {
+            return None;
+        }
+        self.remember_annots(slot);
+        let annot = &mut self.annots[index].1;
+        let before = format!("{:?}", annot.rect());
+        annot.transform(transform);
+        let after = format!("{:?}", annot.rect());
+        self.touch(
+            format!("Annotation geometry ({slot:?}, added {index})"),
+            before,
+            after,
+            Some(page),
+        );
+        Some(page)
     }
 
     /// The annotations added so far, with the page each is on now.
@@ -643,6 +730,8 @@ impl Session {
     /// Whether there are changes to save.
     pub fn is_dirty(&self) -> bool {
         !self.edits.is_empty()
+            || self.metadata.is_some()
+            || self.navigation.changed()
             || self.rotations != self.quiet
             || self.pages_changed()
             || !self.annots.is_empty()
@@ -655,6 +744,51 @@ impl Session {
             || !self.marks.is_empty()
             || self.document_mark_changed()
             || self.history.dirty
+    }
+
+    /// Updates text entries in the document information dictionary.
+    pub fn edit_metadata(&mut self, changes: BTreeMap<Name, Option<String>>) -> Result<()> {
+        let base = match self.base.trailer().get(b"Info") {
+            Some(entry) => match self.base.resolve(entry)? {
+                Object::Null => Dict::new(),
+                Object::Dict(dict) => dict,
+                _ => {
+                    return Err(atelier_syntax::Error::Structure(
+                        "invalid /Info dictionary".into(),
+                    ));
+                }
+            },
+            None => Dict::new(),
+        };
+        let mut info = self.metadata.clone().unwrap_or_else(|| base.clone());
+        let mut applied = Vec::new();
+        for (key, text) in changes {
+            let before = self.base.get_key(&info, key.as_bytes())?;
+            let old_text = before.as_string().map(PdfString::to_text);
+            if old_text == text {
+                continue;
+            }
+            applied.push((
+                format!("Metadata: {}", key.as_str_lossy()),
+                old_text,
+                text.clone(),
+            ));
+            if let Some(text) = text {
+                info.insert(key, Object::String(PdfString::from_text(&text)));
+            } else {
+                info.remove(key.as_bytes());
+            }
+        }
+        for (label, before, after) in applied {
+            self.touch(
+                label,
+                before.unwrap_or_default(),
+                after.unwrap_or_default(),
+                None,
+            );
+        }
+        self.metadata = (info != base).then_some(info);
+        Ok(())
     }
 
     /// Drops every change.
@@ -675,6 +809,7 @@ impl Session {
         let redraw = form.as_ref().is_some_and(|f| f.need_appearances);
         let reorder = self.pages_changed();
         if self.edits.is_empty()
+            && self.metadata.is_none()
             && self.rotations.is_empty()
             && self.layers.is_empty()
             && self.annots.is_empty()
@@ -686,6 +821,7 @@ impl Session {
             && self.added.is_empty()
             && self.marks.is_empty()
             && !self.document_mark_changed()
+            && !self.navigation.changed()
             && !redraw
             && !reorder
         {
@@ -741,6 +877,7 @@ impl Session {
         }
         self.write_document_mark(&mut update)?;
         let refs = self.place_pages(&mut update, reorder)?;
+        self.write_navigation(&mut update, &refs, reorder)?;
         if let Some(form) = &mut form {
             self.place_added(form, &mut update, &refs)?;
         }
@@ -824,6 +961,10 @@ impl Session {
                 })
                 .collect();
             crate::text_layer::add_layers(&mut update, &layers)?;
+        }
+        if let Some(info) = &self.metadata {
+            crate::xmp::sync(&mut update, info)?;
+            update.set_info(info.clone());
         }
         // Removed pages must not linger in the file's bytes, so the file is
         // then written out whole without them.
@@ -945,6 +1086,7 @@ impl Session {
         let mut update = doc.update();
         let root = pages::pages_root(&update)?;
         let mut kids = Vec::new();
+        let mut retained = Vec::new();
         let mut gone: HashSet<ObjRef> = all.iter().filter_map(|p| p.obj_ref).collect();
         for &i in pages {
             let Some(page) = all.get(i) else { continue };
@@ -960,10 +1102,10 @@ impl Session {
             update.set(r, Object::Dict(dict));
             gone.remove(&r);
             kids.push(r);
+            retained.push((i, r));
         }
         pages::set_kids(&mut update, root, &kids)?;
-        // Leave out the form and the outline: they point into pages that
-        // are gone.
+        // The form can refer to widgets on pages that were left out.
         let mut catalog = doc.catalog()?;
         let catalog_ref = match doc.trailer().get(b"Root") {
             Some(Object::Reference(r)) => *r,
@@ -975,13 +1117,13 @@ impl Session {
         };
         for key in [
             b"AcroForm".as_slice(),
-            b"Outlines",
             b"Dests",
             b"StructTreeRoot",
             b"AtelierRevisions",
         ] {
             catalog.remove(key);
         }
+        crate::navigation::export_navigation(doc, &mut update, &mut catalog, &retained)?;
         update.set(catalog_ref, Object::Dict(catalog));
         update.to_compact_bytes(&gone)
     }
@@ -989,13 +1131,16 @@ impl Session {
     /// After saving: the saved document becomes the new original.
     pub fn saved(&mut self, doc: Arc<Document>) {
         self.savepoint = doc.clone();
+        self.metadata = None;
         self.history = crate::revisions::History::load(&doc);
+        self.edit_serial = 0;
         self.base_form = Form::load(&doc).ok().flatten();
         self.own_fields = self.base_form.as_ref().map_or(0, |f| f.fields.len());
         self.added.clear();
         self.marks.clear();
         self.document_mark = Self::saved_document_mark(&doc);
         self.order = own_order(&doc);
+        self.navigation = Default::default();
         self.base = doc;
         self.edits.clear();
         self.files.clear();

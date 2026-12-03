@@ -1,12 +1,11 @@
-//! Running what the menus hold, on every platform: the macOS menu bar
-//! and the menu button elsewhere both come here.
+//! Dispatches commands from the tools sidebar, the macOS menu bar, and shortcuts.
 
 use eframe::egui::{self, Event, Key, Modifiers};
 
 use super::annotate::Tool;
 use super::settings_window::Window;
 use super::{SaveTo, Viewer, ZoomMode};
-use crate::commands::{APP, Command, Entry, MENUS, shortcut_text};
+use crate::commands::{Command, Entry, shortcut_text};
 
 /// The key press an Edit item stands for, which egui's text boxes and the
 /// viewer's own shortcuts already handle.
@@ -42,12 +41,61 @@ impl Viewer {
     /// Whether a menu item can be used now.
     pub(super) fn command_enabled(&self, c: Command) -> bool {
         let open = self.open.is_some();
+        if self.project_canvas_active()
+            && matches!(
+                c,
+                Command::RedactCopy
+                    | Command::RotateLeft
+                    | Command::RotateRight
+                    | Command::AutoOrient
+                    | Command::Comment
+                    | Command::Draw
+                    | Command::InkSignature
+                    | Command::Rectangle
+                    | Command::Ellipse
+                    | Command::TextBox
+                    | Command::DrawRectangle
+                    | Command::DrawEllipse
+                    | Command::DrawArrow
+                    | Command::DrawTextBox
+                    | Command::EditAnnotationGeometry
+                    | Command::EditNavigation
+                    | Command::DetectFields
+                    | Command::Organize
+                    | Command::SideBySide
+                    | Command::Sidebar
+                    | Command::Inspector
+                    | Command::Comments
+            )
+        {
+            return false;
+        }
         match c {
-            Command::Highlight => open && self.selection.is_some_and(|s| !s.is_empty()),
+            Command::Highlight => {
+                self.redaction.is_none() && open && self.selection.is_some_and(|s| !s.is_empty())
+            }
+            Command::Comment
+            | Command::Draw
+            | Command::InkSignature
+            | Command::Rectangle
+            | Command::Ellipse
+            | Command::TextBox => self.redaction.is_none() && open,
             Command::Fields => self.open.as_ref().is_some_and(|o| o.form.is_some()),
             Command::AutoOrient => self.open.as_ref().is_some_and(|o| o.orienting.is_none()),
             Command::SideBySide => open && !self.organize.grid,
-            Command::RedactCopy => open,
+            Command::EditPdfCanvas => self.can_edit_project() && !self.project_canvas_active(),
+            Command::EditPdfLayout => self.can_edit_project(),
+            Command::LayoutGuides => self.open.as_ref().is_some_and(|o| o.guides.is_some()),
+            Command::RedactCopy => self.redaction.is_none() && open,
+            Command::ComparePdfs => open,
+            Command::EditNavigation => open,
+            Command::DrawRectangle
+            | Command::DrawEllipse
+            | Command::DrawArrow
+            | Command::DrawTextBox
+            | Command::EditAnnotationGeometry => {
+                self.redaction.is_none() && open && !self.organize.grid
+            }
             Command::PreviousTab | Command::NextTab => self.tabs.len() > 1,
             Command::ClearRecent => !self.recent.files.is_empty(),
             Command::ReopenClosedTab => !self.closed_tabs.is_empty(),
@@ -62,6 +110,7 @@ impl Viewer {
         let form = self.open.as_ref().and_then(|o| o.form.as_ref());
         let tool = self.annotate.tool;
         match c {
+            Command::LayoutGuides => self.open.as_ref().is_some_and(|o| o.show_guides),
             Command::Sidebar => self.settings.sidebar,
             Command::Comments => self.annotate.comments_open,
             Command::Inspector => self.inspector.open,
@@ -73,6 +122,9 @@ impl Viewer {
             Command::Organize => self.organize.grid,
             Command::Comment => tool == Tool::Note,
             Command::Draw => tool == Tool::Draw,
+            Command::Rectangle => tool == Tool::Box(super::annotate::BoxTool::Rectangle),
+            Command::Ellipse => tool == Tool::Box(super::annotate::BoxTool::Ellipse),
+            Command::TextBox => tool == Tool::Box(super::annotate::BoxTool::Text),
             Command::InkSignature => tool == Tool::Sign,
             Command::DetectFields => self.reviewing_fields(),
             Command::Profiles => self.profiles.open,
@@ -103,7 +155,17 @@ impl Viewer {
                 self.window = Some(Window::About);
             }
             Command::Quit => self.quit(),
+            Command::NewPdf => self.new_pdf_editor(),
+            Command::EditPdfLayout => self.show_pdf_layout(),
+            Command::EditPdfCanvas => self.start_pdf_canvas(),
+            Command::LayoutGuides => {
+                if let Some(open) = &mut self.open {
+                    open.show_guides = !open.show_guides;
+                }
+            }
             Command::Open => self.pick_file(),
+            Command::ConvertWord => self.convert_word(false),
+            Command::ConvertWordFolder => self.convert_word(true),
             Command::OpenRecent(i) => {
                 if let Some(path) = self.recent.files.get(i).cloned() {
                     self.open_recent(&path);
@@ -125,10 +187,9 @@ impl Viewer {
             Command::Save => self.save(SaveTo::Overwrite),
             Command::SaveAs => self.save(SaveTo::As),
             Command::SaveCopy => self.save(SaveTo::Copy),
-            Command::Encrypt => self.open_security(false),
             // Also where keys are kept, so it needs no document.
             Command::Protect => self.open_protect(),
-            Command::Sign | Command::BackInk => self.open_security(true),
+            Command::Sign | Command::BackInk => self.open_signing(),
             Command::Print => self.open_print(),
             // Passed on as the key presses they stand for, so whatever has
             // the keys (a text box, the page's marks) takes them.
@@ -148,6 +209,18 @@ impl Viewer {
             Command::Highlight => self.highlight_selection(),
             Command::Comment => pick_tool(self, Tool::Note),
             Command::Draw => pick_tool(self, Tool::Draw),
+            Command::Rectangle => pick_tool(self, Tool::Box(super::annotate::BoxTool::Rectangle)),
+            Command::Ellipse => pick_tool(self, Tool::Box(super::annotate::BoxTool::Ellipse)),
+            Command::TextBox => pick_tool(self, Tool::Box(super::annotate::BoxTool::Text)),
+            Command::DrawRectangle => {
+                self.begin_geometry(super::annotation_geometry::Tool::Rectangle)
+            }
+            Command::DrawEllipse => self.begin_geometry(super::annotation_geometry::Tool::Ellipse),
+            Command::DrawArrow => self.begin_geometry(super::annotation_geometry::Tool::Arrow),
+            Command::DrawTextBox => self.begin_geometry(super::annotation_geometry::Tool::Text),
+            Command::EditAnnotationGeometry => {
+                self.begin_geometry(super::annotation_geometry::Tool::Edit)
+            }
             Command::InkSignature => pick_tool(self, Tool::Sign),
             Command::DetectFields => {
                 if self.reviewing_fields() {
@@ -177,6 +250,8 @@ impl Viewer {
                 self.apply_fit();
             }
             Command::SideBySide => self.toggle_facing(),
+            Command::ComparePdfs => self.start_compare(),
+            Command::EditNavigation => self.open_navigation(),
             Command::RedactCopy => self.open_redaction(),
             Command::Organize => self.toggle_page_grid(),
             Command::PreviousPage => self.go_to_page(page.saturating_sub(1)),
@@ -217,55 +292,12 @@ impl Viewer {
         }
     }
 
-    /// The menu behind the button at the start of the toolbar, for
-    /// platforms without a menu bar: the same menus, as submenus.
-    pub(super) fn main_menu(&mut self, ui: &mut egui::Ui) {
-        let mut picked = None;
-        let response = ui
-            .menu_button(
-                crate::icons::Icon::Menu
-                    .image()
-                    .tint(ui.visuals().text_color()),
-                |ui| {
-                    ui.set_min_width(190.0);
-                    for def in MENUS {
-                        ui.menu_button(def.title, |ui| {
-                            self.menu_entries(ui, def.entries, &mut picked);
-                        });
-                    }
-                    ui.separator();
-                    self.menu_entries(ui, APP, &mut picked);
-                },
-            )
-            .response
-            .on_hover_text("Menu");
-        response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Menu"));
-        if let Some(c) = picked {
-            self.run_command(c);
-        }
-    }
-
-    pub(super) fn horizontal_menu(&mut self, ui: &mut egui::Ui) {
-        let mut picked = None;
-        egui::MenuBar::new().ui(ui, |ui| {
-            for def in MENUS {
-                ui.menu_button(def.title, |ui| {
-                    self.menu_entries(ui, def.entries, &mut picked)
-                });
-            }
-            ui.menu_button("Atelier", |ui| self.menu_entries(ui, APP, &mut picked));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                crate::chrome::window_buttons(ui);
-                crate::chrome::drag_space(ui);
-            });
-        });
-        if let Some(command) = picked {
-            self.run_command(command);
-        }
-    }
-
-    fn menu_entries(&self, ui: &mut egui::Ui, entries: &[Entry], picked: &mut Option<Command>) {
+    pub(super) fn menu_entries(
+        &self,
+        ui: &mut egui::Ui,
+        entries: &[Entry],
+        picked: &mut Option<Command>,
+    ) {
         ui.set_min_width(230.0);
         for e in entries {
             match e {

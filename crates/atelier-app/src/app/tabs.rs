@@ -14,23 +14,38 @@ use crate::recent::same_file;
 /// A file in a tab that is not in front.
 pub(super) struct Parked {
     pub(super) open: Open,
-    zoom_mode: ZoomMode,
+    pub(super) zoom_mode: ZoomMode,
     offset: Vec2,
-    current_page: usize,
+    pub(super) current_page: usize,
     search_input: String,
     search: Search,
     selection: Option<Selection>,
     sidebar: SidebarState,
     notice: Option<String>,
+    redaction: Option<super::redact::Redaction>,
     /// Auto-orient was running (quietly, turning pages) and starts again.
     rerun: Option<(bool, bool)>,
 }
 
+impl Parked {
+    fn has_redaction_marks(&self) -> bool {
+        self.redaction
+            .as_ref()
+            .is_some_and(super::redact::Redaction::has_marks)
+    }
+
+    fn has_unsaved(&self) -> bool {
+        self.has_redaction_marks() || self.open.has_unsaved_changes()
+    }
+}
+
 pub(super) struct ClosedTab {
-    path: PathBuf,
-    page: usize,
-    mode: ZoomMode,
-    zoom: f64,
+    pub(super) path: PathBuf,
+    pub(super) page: usize,
+    pub(super) mode: ZoomMode,
+    pub(super) zoom: f64,
+    pub(super) pinned: bool,
+    pub(super) group: Option<String>,
 }
 
 impl Viewer {
@@ -38,13 +53,23 @@ impl Viewer {
     /// editors and OCR layers not yet handed to the saved document.
     pub(super) fn update_has_unsaved_work(&self) -> bool {
         let pending = |open: &Open| {
-            open.session.is_dirty()
+            open.new_pdf
+                || open
+                    .canvas
+                    .as_ref()
+                    .is_some_and(super::creator::Canvas::dirty)
+                || open.session.is_dirty()
                 || open.layers_pending
                 || open.form.as_ref().is_some_and(|form| form.is_editing())
         };
         self.is_dirty()
+            || self.has_redaction_marks()
             || self.open.as_ref().is_some_and(pending)
-            || self.tabs.iter().flatten().any(|tab| pending(&tab.open))
+            || self
+                .tabs
+                .iter()
+                .flatten()
+                .any(|tab| pending(&tab.open) || tab.has_redaction_marks())
             || self
                 .windows
                 .iter()
@@ -84,6 +109,11 @@ impl Viewer {
         self.finish_editing(true);
         self.commit_ink();
         let mut open = self.open.take()?;
+        // An incoming file can switch tabs while a prompt is still open.
+        // Cancel the prompt so its buttons cannot act on a different draft.
+        if self.confirm.take().is_some() {
+            self.quit = false;
+        }
         // What a detection run finds while the file is parked is dropped,
         // so it would never be seen to end.
         if let Some(s) = &mut open.suggest {
@@ -116,6 +146,10 @@ impl Viewer {
             selection: self.selection.take(),
             sidebar: self.sidebar.take_state(),
             notice: self.notice.take(),
+            redaction: self.redaction.take().map(|mut draft| {
+                draft.park();
+                draft
+            }),
             rerun,
         })
     }
@@ -144,8 +178,13 @@ impl Viewer {
         self.notice = p.notice;
         self.error = None;
         self.after_switch();
+        self.redaction = p.redaction;
         if !self.search.query.is_empty() && !self.search.done {
-            self.start_search(self.search.query.clone());
+            let redaction_search = self.search.redaction_matches.is_some();
+            self.start_search_with_pattern(self.search.query.clone(), self.search.pattern.clone());
+            if redaction_search {
+                self.search.redaction_matches = Some(Vec::new());
+            }
         }
         if let Some((quiet, turn)) = p.rerun {
             self.start_run(quiet, turn);
@@ -155,10 +194,14 @@ impl Viewer {
     /// Clears what belongs to the file that was in front.
     pub(super) fn after_switch(&mut self) {
         self.organize = Default::default();
+        self.scan_cleanup = None;
+        self.compare = None;
         self.redaction = None;
+        self.navigation = None;
         self.selecting = false;
         self.menu = None;
         self.annotate.reset();
+        self.geometry = Default::default();
         self.inspector.reset();
         self.colors.reset();
         self.print = Default::default();
@@ -215,13 +258,21 @@ impl Viewer {
         self.unpark(target);
     }
 
+    /// Whether tab `i` has changes not saved.
+    pub(super) fn tab_unsaved(&self, i: usize) -> bool {
+        match self.tabs.get(i) {
+            Some(Some(p)) => p.has_unsaved(),
+            Some(None) => self.is_dirty() || self.has_redaction_marks(),
+            None => false,
+        }
+    }
+
     /// Closes tab `i`, first asking about unsaved changes.
     pub(super) fn request_close_tab(&mut self, i: usize) {
-        let dirty = match self.tabs.get(i) {
-            Some(Some(p)) => p.open.has_unsaved_changes(),
-            Some(None) => self.is_dirty(),
-            None => return,
-        };
+        if i >= self.tabs.len() {
+            return;
+        }
+        let dirty = self.tab_unsaved(i);
         if dirty {
             self.switch_to(i);
             self.confirm = Some(Pending::CloseTab);
@@ -251,6 +302,8 @@ impl Viewer {
                 page,
                 mode,
                 zoom: open.layout.zoom(),
+                pinned: open.tab_pinned,
+                group: open.tab_group.clone(),
             });
         }
         if self.tabs[i].is_some() {
@@ -299,6 +352,10 @@ impl Viewer {
     }
 
     pub(super) fn restore_closed_tab(&mut self, closed: ClosedTab) {
+        if let Some(open) = &mut self.open {
+            open.tab_pinned = closed.pinned;
+            open.tab_group = closed.group;
+        }
         self.zoom_mode = closed.mode;
         self.set_zoom(closed.zoom, Vec2::ZERO);
         self.go_to_page(closed.page);
@@ -307,13 +364,13 @@ impl Viewer {
     /// For closing the window: brings forward a tab with unsaved changes
     /// and returns true, or returns false when there is none.
     pub(super) fn show_unsaved_tab(&mut self) -> bool {
-        if self.is_dirty() {
+        if self.is_dirty() || self.has_redaction_marks() {
             return true;
         }
         let dirty = self
             .tabs
             .iter()
-            .position(|t| t.as_ref().is_some_and(|p| p.open.has_unsaved_changes()));
+            .position(|t| t.as_ref().is_some_and(Parked::has_unsaved));
         match dirty {
             Some(i) => {
                 self.switch_to(i);
@@ -432,12 +489,8 @@ impl Viewer {
 
     /// Whether any tab has changes not saved.
     pub(super) fn has_unsaved(&self) -> bool {
-        self.is_dirty()
-            || self
-                .tabs
-                .iter()
-                .flatten()
-                .any(|t| t.open.has_unsaved_changes())
+        (self.is_dirty() || self.has_redaction_marks())
+            || self.tabs.iter().flatten().any(Parked::has_unsaved)
     }
 
     /// Lets go of every file in this window, changes and all.
@@ -461,15 +514,17 @@ impl Viewer {
         self.after_switch();
     }
 
-    /// The row of tabs under the toolbar, with drops for reordering,
+    /// The title-bar tabs, with drops for reordering,
     /// moving between Atelier windows, and detaching to a new window.
-    pub(super) fn tab_bar(&mut self, ui: &mut egui::Ui) {
-        if self.tabs.is_empty() {
-            self.tab_drag = None;
-            let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(ui.available_width(), 96.0));
-            self.tab_strip = TabStrip::on_screen(ui.ctx(), area, &[]);
-            return;
-        }
+    pub(super) fn tab_bar(&mut self, ui: &mut egui::Ui) -> egui::Rangef {
+        self.tab_bar_with_chrome(ui, self.window_chrome())
+    }
+
+    pub(super) fn tab_bar_with_chrome(
+        &mut self,
+        ui: &mut egui::Ui,
+        chrome: crate::chrome::ToolbarChrome,
+    ) -> egui::Rangef {
         let mut go = None;
         let mut close = None;
         let mut moved = None;
@@ -478,6 +533,21 @@ impl Viewer {
         #[cfg(windows)]
         let mut reveal = None;
         let mut reopen = false;
+        let mut open_new = false;
+        let mut create_new = false;
+        let mut pin_change = None;
+        let mut group_change = None;
+        let groups: std::collections::BTreeSet<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let open = match tab {
+                    Some(tab) => &tab.open,
+                    None => self.open.as_ref()?,
+                };
+                open.tab_group.clone()
+            })
+            .collect();
         let several = self.tabs.len() > 1;
         let close_tip = self.tip("Close tab", "Mod+W");
         // Each tab's place in the row, and the one being dragged.
@@ -485,98 +555,220 @@ impl Viewer {
         let mut dragged = None;
         let mut dropped = None;
         let bar = egui::Panel::top("tabs").show(ui, |ui| {
-            egui::ScrollArea::horizontal()
-                .id_salt("tab-row")
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let n = self.tabs.len();
-                        for (i, tab) in self.tabs.iter().enumerate() {
-                            let (open, front) = match tab {
-                                Some(p) => (&p.open, false),
-                                None => match &self.open {
-                                    Some(o) => (o, true),
-                                    None => continue,
-                                },
-                            };
-                            let mark = if open.has_unsaved_changes() {
-                                "• "
-                            } else {
-                                ""
-                            };
-                            let mut name = format!("{mark}{}", open.name);
-                            if name.chars().count() > 32 {
-                                name = name.chars().take(30).collect::<String>() + "…";
-                            }
-                            let hover = open
-                                .path
-                                .as_ref()
-                                .map_or(open.name.clone(), |p| p.display().to_string());
-                            let (tab, close_button) =
-                                super::controls::document_tab(ui, i, &name, front, &close_tip);
-                            places.push((i, tab.rect.union(close_button.rect)));
-                            if tab.dragged() {
-                                dragged = Some((i, name.clone()));
-                            }
-                            if tab.drag_stopped() {
-                                dropped = Some(i);
-                            }
-                            let tab = if dragged.is_some() {
-                                tab
-                            } else {
-                                tab.on_hover_text(hover)
-                            };
-                            if tab.clicked() {
-                                go = Some(i);
-                            }
-                            if tab.middle_clicked() || close_button.clicked() {
-                                close = Some(i);
-                            }
-                            tab.context_menu(|ui| {
-                                let left = ui.add_enabled(i > 0, egui::Button::new("Move left"));
-                                if left.clicked() {
-                                    moved = Some((i, i - 1));
+            ui.spacing_mut().interact_size.y = super::controls::HEIGHT;
+            chrome.show(ui, |ui, _| {
+                let label = if self.settings.tool_labels {
+                    "Collapse tools sidebar"
+                } else {
+                    "Expand tools sidebar"
+                };
+                let toggle = ui
+                    .add(
+                        crate::icons::Icon::Sidebar
+                            .button()
+                            .selected(self.settings.tool_labels),
+                    )
+                    .on_hover_text(label);
+                toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                if toggle.clicked() {
+                    self.settings.tool_labels = !self.settings.tool_labels;
+                    if let Err(error) = self.settings.save() {
+                        self.error = Some(format!("Could not save the settings: {error}"));
+                    }
+                }
+                ui.separator();
+                let tabs_width = (ui.available_width()
+                    - super::controls::HEIGHT
+                    - 2.0 * ui.spacing().item_spacing.x)
+                    .max(0.0);
+                egui::ScrollArea::horizontal()
+                    .id_salt("tab-row")
+                    .max_width(tabs_width)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let n = self.tabs.len();
+                            let mut previous_group = None;
+                            for (i, tab) in self.tabs.iter().enumerate() {
+                                let (open, front) = match tab {
+                                    Some(p) => (&p.open, false),
+                                    None => match &self.open {
+                                        Some(o) => (o, true),
+                                        None => continue,
+                                    },
+                                };
+                                let pending_redaction = tab.as_ref().map_or_else(
+                                    || self.has_redaction_marks(),
+                                    Parked::has_redaction_marks,
+                                );
+                                let mark = if open.has_unsaved_changes() || pending_redaction {
+                                    "• "
+                                } else {
+                                    ""
+                                };
+                                let mut name = format!("{mark}{}", open.name);
+                                if name.chars().count() > 32 {
+                                    name = name.chars().take(30).collect::<String>() + "…";
                                 }
-                                let right =
-                                    ui.add_enabled(i + 1 < n, egui::Button::new("Move right"));
-                                if right.clicked() {
-                                    moved = Some((i, i + 1));
+                                let mut hover = open
+                                    .path
+                                    .as_ref()
+                                    .map_or(open.name.clone(), |p| p.display().to_string());
+                                if pending_redaction {
+                                    hover.push_str("\nPending redactions");
                                 }
-                                let window = ui
-                                    .add_enabled(several, egui::Button::new("Move to new window"));
-                                if window.clicked() {
-                                    pop = Some((i, None));
-                                }
-                                if let Some(path) = &open.path {
-                                    ui.separator();
-                                    if ui.button("Copy File Path").clicked() {
-                                        copy_path = Some(path.clone());
-                                        ui.close();
+                                if open.tab_group.as_ref() != previous_group {
+                                    if let Some(group) = &open.tab_group {
+                                        ui.label(egui::RichText::new(group).strong());
                                     }
-                                    #[cfg(windows)]
-                                    if ui.button("Show in File Explorer").clicked() {
-                                        reveal = Some(path.clone());
-                                        ui.close();
-                                    }
+                                    previous_group = open.tab_group.as_ref();
                                 }
-                                ui.separator();
-                                if ui.button("Close tab").clicked() {
+                                if open.tab_pinned {
+                                    name.insert_str(0, "Pinned · ");
+                                }
+                                let (tab, close_button) =
+                                    super::controls::document_tab(ui, i, &name, front, &close_tip);
+                                places.push((i, tab.rect.union(close_button.rect)));
+                                if tab.dragged() {
+                                    dragged = Some((i, name.clone()));
+                                }
+                                if tab.drag_stopped() {
+                                    dropped = Some(i);
+                                }
+                                let tab = if dragged.is_some() {
+                                    tab
+                                } else {
+                                    tab.on_hover_text(hover)
+                                };
+                                if tab.clicked() {
+                                    go = Some(i);
+                                }
+                                if (!open.tab_pinned && tab.middle_clicked())
+                                    || close_button.clicked()
+                                {
                                     close = Some(i);
                                 }
-                                if ui
-                                    .add_enabled(
-                                        !self.closed_tabs.is_empty(),
-                                        egui::Button::new("Reopen Closed Tab"),
-                                    )
-                                    .clicked()
-                                {
-                                    reopen = true;
-                                    ui.close();
-                                }
-                            });
-                        }
+                                tab.context_menu(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            open.path.is_some(),
+                                            egui::Button::new(if open.tab_pinned {
+                                                "Unpin tab"
+                                            } else {
+                                                "Pin tab across sessions"
+                                            }),
+                                        )
+                                        .clicked()
+                                    {
+                                        pin_change = Some((i, !open.tab_pinned));
+                                        ui.close();
+                                    }
+                                    ui.menu_button("Tab group", |ui| {
+                                        if open.tab_group.is_some()
+                                            && ui.button("Remove from group").clicked()
+                                        {
+                                            group_change = Some((i, None));
+                                            ui.close();
+                                        }
+                                        for group in &groups {
+                                            if ui
+                                                .selectable_label(
+                                                    open.tab_group.as_ref() == Some(group),
+                                                    group,
+                                                )
+                                                .clicked()
+                                            {
+                                                group_change = Some((i, Some(group.clone())));
+                                                ui.close();
+                                            }
+                                        }
+                                        let id = ui.scope_id().with("new-group");
+                                        let mut name = ui.data_mut(|data| {
+                                            data.get_temp::<String>(id).unwrap_or_default()
+                                        });
+                                        let field = ui.add(
+                                            egui::TextEdit::singleline(&mut name)
+                                                .hint_text("New group name")
+                                                .char_limit(64),
+                                        );
+                                        let valid = !name.trim().is_empty()
+                                            && name.trim().len() <= super::workspace::MAX_GROUP;
+                                        if ui
+                                            .add_enabled(valid, egui::Button::new("Add to group"))
+                                            .clicked()
+                                            || (valid
+                                                && field.lost_focus()
+                                                && ui.input(|input| input.key_pressed(Key::Enter)))
+                                        {
+                                            group_change = Some((i, Some(name.trim().to_owned())));
+                                            name.clear();
+                                            ui.close();
+                                        }
+                                        ui.data_mut(|data| data.insert_temp(id, name));
+                                    });
+                                    ui.separator();
+                                    let left =
+                                        ui.add_enabled(i > 0, egui::Button::new("Move left"));
+                                    if left.clicked() {
+                                        moved = Some((i, i - 1));
+                                    }
+                                    let right =
+                                        ui.add_enabled(i + 1 < n, egui::Button::new("Move right"));
+                                    if right.clicked() {
+                                        moved = Some((i, i + 1));
+                                    }
+                                    let window = ui.add_enabled(
+                                        several,
+                                        egui::Button::new("Move to new window"),
+                                    );
+                                    if window.clicked() {
+                                        pop = Some((i, None));
+                                    }
+                                    if let Some(path) = &open.path {
+                                        ui.separator();
+                                        if ui.button("Copy File Path").clicked() {
+                                            copy_path = Some(path.clone());
+                                            ui.close();
+                                        }
+                                        #[cfg(windows)]
+                                        if ui.button("Show in File Explorer").clicked() {
+                                            reveal = Some(path.clone());
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui.button("Close tab").clicked() {
+                                        close = Some(i);
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !self.closed_tabs.is_empty(),
+                                            egui::Button::new("Reopen Closed Tab"),
+                                        )
+                                        .clicked()
+                                    {
+                                        reopen = true;
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        });
                     });
+                let add = crate::icons::button(ui, crate::icons::Icon::Plus, "New tab")
+                    .on_hover_text("Open a PDF in a new tab");
+                open_new = add.clicked();
+                add.context_menu(|ui| {
+                    if ui.button("New PDF…").clicked() {
+                        create_new = true;
+                        ui.close();
+                    }
                 });
+            });
         });
+        if open_new {
+            self.pick_file();
+        } else if create_new {
+            self.new_pdf_editor();
+        }
         if let Some(path) = copy_path {
             let path = std::path::absolute(&path).unwrap_or(path);
             #[cfg(windows)]
@@ -614,7 +806,32 @@ impl Viewer {
         } else {
             self.tab_drag = None;
         }
-        if let Some(i) = close {
+        if let Some((i, pinned)) = pin_change
+            && let Some(open) = self.tab_document_mut(i)
+        {
+            open.tab_pinned = pinned;
+        }
+        if let Some((i, group)) = group_change {
+            let last = group.as_ref().and_then(|group| {
+                self.tabs
+                    .iter()
+                    .enumerate()
+                    .rfind(|(index, tab)| {
+                        let open = match tab {
+                            Some(tab) => Some(&tab.open),
+                            None => self.open.as_ref(),
+                        };
+                        *index != i && open.and_then(|open| open.tab_group.as_ref()) == Some(group)
+                    })
+                    .map(|(index, _)| index)
+            });
+            if let Some(open) = self.tab_document_mut(i) {
+                open.tab_group = group;
+            }
+            if let Some(last) = last {
+                self.move_tab(i, if last > i { last } else { last + 1 });
+            }
+        } else if let Some(i) = close {
             self.request_close_tab(i);
         } else if let Some((i, at)) = pop {
             self.request_pop_out(i, at);
@@ -622,6 +839,14 @@ impl Viewer {
             self.move_tab(from, to);
         } else if let Some(i) = go {
             self.switch_to(i);
+        }
+        egui::Rangef::new(strip.top(), strip.top() + super::controls::HEIGHT)
+    }
+
+    fn tab_document_mut(&mut self, index: usize) -> Option<&mut Open> {
+        match self.tabs.get_mut(index)? {
+            Some(tab) => Some(&mut tab.open),
+            None => self.open.as_mut(),
         }
     }
 

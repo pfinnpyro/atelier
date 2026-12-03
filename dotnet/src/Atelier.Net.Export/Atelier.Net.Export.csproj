@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Version>0.4.0</Version>
+    <Authors>pfinnpyro</Authors>
+    <Description>Atelier PDF Export APIs for .NET.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Atelier.Net.Core/Atelier.Net.Core.csproj" />
+  </ItemGroup>
+</Project>

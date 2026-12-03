@@ -155,7 +155,8 @@ fn send(port: u16, token: &str, lines: &[String]) -> std::io::Result<()> {
     stream.write_all(message.as_bytes())?;
     stream.shutdown(std::net::Shutdown::Write)?;
     let mut answer = String::new();
-    stream.take(16).read_to_string(&mut answer)?;
+    // Only the answer: a reset as the other end closes comes after it.
+    BufReader::new(stream.take(16)).read_line(&mut answer)?;
     if answer.trim() == "ok" {
         Ok(())
     } else {
@@ -219,6 +220,7 @@ fn receive(stream: TcpStream, token: &str) -> Option<Vec<PathBuf>> {
         .collect();
     let mut stream = stream;
     stream.write_all(b"ok\n").ok()?;
+    let _ = stream.shutdown(std::net::Shutdown::Write);
     Some(paths)
 }
 

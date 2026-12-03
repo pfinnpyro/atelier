@@ -2,8 +2,10 @@
 //! form fields, and every script and action it carries. Scripts are shown
 //! as text; approved form and click scripts run only through the helper sandbox.
 
+use std::collections::BTreeMap;
+
 use atelier_form::{Field, FieldKind, Value, flags};
-use atelier_syntax::{Document, ObjRef, Object};
+use atelier_syntax::{Document, Name, ObjRef, Object};
 use atelier_view::{Fact, Picked, children, has_children, object_at, overview, preview, summary};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, RichText, Stroke, StrokeKind};
 
@@ -21,6 +23,7 @@ const PICK_FILL: Color32 = Color32::from_rgba_premultiplied(35, 21, 9, 38);
 enum Tab {
     #[default]
     Overview,
+    Encryption,
     Objects,
     Fields,
     Actions,
@@ -35,6 +38,7 @@ pub(super) struct Inspector {
     /// The document generation the lists below were made for.
     made_for: Option<u64>,
     facts: Vec<Fact>,
+    metadata: Option<MetadataDraft>,
     object_input: String,
     /// An object opened by number or picked on the page, shown above the
     /// trailer, and what it is.
@@ -58,7 +62,9 @@ impl Inspector {
         let tab = self.tab;
         *self = Self::default();
         self.open = open;
-        self.tab = tab;
+        if tab != Tab::Encryption {
+            self.tab = tab;
+        }
     }
 
     /// Opens on XFA and embedded files.
@@ -86,13 +92,16 @@ impl Viewer {
         let insp = &mut self.inspector;
         if insp.made_for != Some(generation) {
             insp.facts = overview(&doc);
+            if insp.metadata.as_ref().is_none_or(|draft| !draft.is_dirty()) {
+                insp.metadata = Some(MetadataDraft::from_document(&doc));
+            }
             insp.made_for = Some(generation);
         }
         let mut jump_to_field = None;
         egui::Panel::right("inspector")
             .resizable(true)
             .default_size(400.0)
-            .min_size(260.0)
+            .size_range(super::controls::sidebar_width(ui, 150.0))
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
@@ -109,7 +118,6 @@ impl Viewer {
                         format!("Actions ({actions})")
                     };
                     let files_label = format!("Files ({files})");
-                    let insp = &mut self.inspector;
                     for (tab, label) in [
                         (Tab::Overview, "Overview".to_string()),
                         (Tab::Objects, "Objects".to_string()),
@@ -117,14 +125,41 @@ impl Viewer {
                         (Tab::Actions, actions_label),
                         (Tab::Files, files_label),
                     ] {
-                        if ui.selectable_label(insp.tab == tab, label).clicked() {
-                            insp.tab = tab;
+                        if ui
+                            .selectable_label(self.inspector.tab == tab, label)
+                            .clicked()
+                        {
+                            if self.inspector.tab == Tab::Encryption {
+                                self.begin_inspector_security(&doc);
+                            }
+                            self.inspector.tab = tab;
                         }
                     }
                 });
                 ui.separator();
                 match self.inspector.tab {
-                    Tab::Overview => overview_tab(ui, &self.inspector.facts),
+                    Tab::Overview => {
+                        let (security, metadata) = overview_tab(ui, &doc, &mut self.inspector);
+                        if let Some(changes) = metadata
+                            && self.apply_metadata(changes)
+                        {
+                            self.inspector.metadata = None;
+                        }
+                        if security {
+                            self.begin_inspector_security(&doc);
+                            self.inspector.tab = Tab::Encryption;
+                        }
+                    }
+                    Tab::Encryption => {
+                        if ui.button("← Overview").clicked() {
+                            self.begin_inspector_security(&doc);
+                            self.inspector.tab = Tab::Overview;
+                        }
+                        ui.heading("Encryption and permissions");
+                        egui::ScrollArea::vertical()
+                            .id_salt("inspector-encryption")
+                            .show(ui, |ui| self.inspector_security(ui, doc.is_encrypted()));
+                    }
                     Tab::Objects => objects_tab(ui, &doc, &mut self.inspector),
                     Tab::Fields => jump_to_field = self.fields_tab(ui),
                     Tab::Actions => {
@@ -136,6 +171,28 @@ impl Viewer {
             });
         if let Some(at) = jump_to_field {
             self.focus_widget(at);
+        }
+    }
+
+    fn apply_metadata(&mut self, changes: MetadataChanges) -> bool {
+        self.commit_ink();
+        self.finish_editing(true);
+        let Some(o) = &mut self.open else {
+            return false;
+        };
+        let previous = o.session.clone();
+        if let Err(e) = o.session.edit_metadata(changes) {
+            o.session = previous;
+            self.error = Some(format!("Could not edit metadata: {e}"));
+            return false;
+        }
+        if self.try_rebuild(&Default::default(), false) {
+            true
+        } else {
+            if let Some(o) = &mut self.open {
+                o.session = previous;
+            }
+            false
         }
     }
 
@@ -212,37 +269,38 @@ impl Viewer {
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
-                egui::Grid::new("fields")
-                    .striped(true)
-                    .num_columns(3)
-                    .show(ui, |ui| {
-                        for (i, f) in form.fields.iter().enumerate() {
-                            let name = ui
-                                .link(&f.name)
-                                .on_hover_text(f.tooltip.as_deref().unwrap_or("Go to this field"));
-                            if name.clicked() && !f.widgets.is_empty() {
-                                picked = Some((i, 0));
-                            }
-                            let mut kind = f.kind.label().to_string();
-                            if f.is_read_only() {
-                                kind.push_str(", read-only");
-                            }
-                            if f.has_flag(flags::REQUIRED) {
-                                kind.push_str(", required");
-                            }
-                            ui.label(RichText::new(kind).weak());
-                            if let Some(v) = fill_box(ui, i, f, draft) {
-                                set = Some((i, v));
-                            }
-                            ui.end_row();
+                for (i, f) in form.fields.iter().enumerate() {
+                    ui.push_id(i, |ui| {
+                        let name = ui.add(egui::Button::new(&f.name).frame(false)
+                            .wrap_mode(egui::TextWrapMode::Wrap))
+                            .on_hover_text(f.tooltip.as_deref().unwrap_or("Go to this field"));
+                        if name.clicked() && !f.widgets.is_empty() {
+                            picked = Some((i, 0));
                         }
+                        let mut kind = f.kind.label().to_string();
+                        if f.is_read_only() {
+                            kind.push_str(", read-only");
+                        }
+                        if f.has_flag(flags::REQUIRED) {
+                            kind.push_str(", required");
+                        }
+                        ui.add(egui::Label::new(RichText::new(kind).weak()).wrap());
+                        if let Some(v) = fill_box(ui, i, f, draft) {
+                            set = Some((i, v));
+                        }
+                        ui.separator();
                     });
+                }
                 ui.separator();
                 ui.weak("Text formatting and bounds (PDF points). Enable tracking and start a session in Changes to review edits together.");
                 for (index, field, style, bounds) in &property_rows {
                     if !matches!(field.kind, FieldKind::Text | FieldKind::ComboBox | FieldKind::ListBox) || field.is_read_only() { continue; }
                     ui.push_id(("style", index), |ui| {
-                        ui.collapsing(format!("Format {}", field.name), |ui| {
+                        egui::collapsing_header::CollapsingState::load_with_default_open(
+                            ui.ctx(), ui.make_persistent_id("field-format"), false
+                        ).show_header(ui, |ui| {
+                            ui.add(egui::Label::new(format!("Format {}", field.name)).wrap());
+                        }).body(|ui| {
                             let mut style = style.clone();
                             if field_style_controls(ui, &mut style, &fonts) {
                                 style_edit = Some((*index, style));
@@ -307,7 +365,7 @@ fn fill_box(
     f: &Field,
     draft: &mut Option<(usize, String)>,
 ) -> Option<Value> {
-    const WIDTH: f32 = 170.0;
+    let width = ui.available_width().min(220.0);
     if f.kind == FieldKind::PushButton {
         ui.label(RichText::new("has a script").weak())
             .on_hover_text(
@@ -317,7 +375,7 @@ fn fill_box(
         return None;
     }
     if !f.is_fillable() || f.is_read_only() {
-        ui.label(f.display_value());
+        ui.add(egui::Label::new(f.display_value()).wrap());
         return None;
     }
     let typed =
@@ -335,7 +393,7 @@ fn fill_box(
         }
         .id_salt(("fill", i))
         .password(f.has_flag(flags::PASSWORD))
-        .desired_width(WIDTH);
+        .desired_width((width - 36.0).max(45.0));
         if let Some(m) = f.max_len.filter(|&m| m > 0) {
             edit = edit.char_limit(m);
         }
@@ -395,7 +453,8 @@ fn fill_box(
             };
             let mut pick = None;
             egui::ComboBox::from_id_salt(("fill", i))
-                .width(WIDTH)
+                .width(width)
+                .truncate()
                 .selected_text(current.clone().unwrap_or_else(|| "Off".into()))
                 .show_ui(ui, |ui| {
                     if !f.has_flag(flags::NO_TOGGLE_TO_OFF)
@@ -424,7 +483,8 @@ fn fill_box(
             let shown = f.display_value();
             let mut pick = None;
             egui::ComboBox::from_id_salt(("fill", i))
-                .width(WIDTH)
+                .width(width)
+                .truncate()
                 .selected_text(if shown.is_empty() {
                     "(none)".to_string()
                 } else {
@@ -463,21 +523,31 @@ fn fill_box(
             pick
         }
         _ => {
-            ui.label(f.display_value());
+            ui.add(egui::Label::new(f.display_value()).wrap());
             None
         }
     }
 }
 
-fn overview_tab(ui: &mut egui::Ui, facts: &[Fact]) {
+fn overview_tab(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    inspector: &mut Inspector,
+) -> (bool, Option<MetadataChanges>) {
+    let mut security = false;
+    let mut metadata = None;
     egui::ScrollArea::vertical()
+        .id_salt("inspector-overview")
         .auto_shrink(false)
         .show(ui, |ui| {
             egui::Grid::new("overview")
                 .striped(true)
                 .num_columns(2)
                 .show(ui, |ui| {
-                    for (label, value) in facts {
+                    for (label, value) in &inspector.facts {
+                        if METADATA_FIELDS.iter().any(|(_, field)| field == label) {
+                            continue;
+                        }
                         ui.label(RichText::new(*label).strong());
                         let risky = matches!(
                             *label,
@@ -486,7 +556,22 @@ fn overview_tab(ui: &mut egui::Ui, facts: &[Fact]) {
                                 | "Document scripts"
                                 | "Embedded files"
                         );
-                        if risky {
+                        if *label == "Encrypted" {
+                            ui.horizontal_wrapped(|ui| {
+                                let arrow = ui
+                                    .small_button("→")
+                                    .on_hover_text("Encryption and permissions");
+                                arrow.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Button,
+                                        true,
+                                        "Encryption and permissions",
+                                    )
+                                });
+                                security = arrow.clicked();
+                                ui.label(value);
+                            });
+                        } else if risky {
                             ui.colored_label(RISKY, value);
                         } else {
                             ui.label(value);
@@ -494,11 +579,184 @@ fn overview_tab(ui: &mut egui::Ui, facts: &[Fact]) {
                         ui.end_row();
                     }
                 });
+            ui.separator();
+            metadata = inspector
+                .metadata
+                .get_or_insert_with(|| MetadataDraft::from_document(doc))
+                .show(ui, doc);
         });
+    (security, metadata)
+}
+
+const METADATA_FIELDS: &[(&str, &str)] = &[
+    ("Title", "Title"),
+    ("Author", "Author"),
+    ("Subject", "Subject"),
+    ("Keywords", "Keywords"),
+    ("Creator", "Creator"),
+    ("Producer", "Producer"),
+    ("CreationDate", "Created"),
+    ("ModDate", "Modified"),
+];
+
+type MetadataChanges = BTreeMap<Name, Option<String>>;
+
+struct MetadataField {
+    key: Name,
+    label: String,
+    original: String,
+    value: String,
+    editable: bool,
+}
+
+#[derive(Default)]
+struct MetadataDraft {
+    fields: Vec<MetadataField>,
+    new_key: String,
+    error: Option<String>,
+}
+
+impl MetadataDraft {
+    fn from_document(doc: &Document) -> Self {
+        let info = doc.info().unwrap_or_default();
+        let field = |key: Name, label: String| {
+            let (original, editable) = match doc.get_key(&info, key.as_bytes()) {
+                Ok(Object::String(value)) => (value.to_text(), true),
+                Ok(Object::Null) => (String::new(), true),
+                _ => (String::new(), false),
+            };
+            MetadataField {
+                key,
+                label,
+                value: original.clone(),
+                original,
+                editable,
+            }
+        };
+        let mut fields: Vec<_> = METADATA_FIELDS
+            .iter()
+            .map(|&(key, label)| field(Name::from(key), label.to_owned()))
+            .collect();
+        fields.extend(
+            info.iter()
+                .filter(|(key, _)| {
+                    !METADATA_FIELDS
+                        .iter()
+                        .any(|(standard, _)| key.as_bytes() == standard.as_bytes())
+                })
+                .filter_map(|(key, _)| {
+                    let field = field(key.clone(), key.as_str_lossy().into_owned());
+                    field.editable.then_some(field)
+                }),
+        );
+        Self {
+            fields,
+            ..Self::default()
+        }
+    }
+
+    fn is_dirty(&self) -> bool {
+        !self.new_key.is_empty() || self.fields.iter().any(|f| f.value != f.original)
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, doc: &Document) -> Option<MetadataChanges> {
+        ui.heading("Document metadata");
+        let label_width = 95.0_f32.min(ui.available_width() * 0.42);
+        let value_width =
+            (ui.available_width() - label_width - ui.spacing().item_spacing.x).clamp(75.0, 250.0);
+        egui::Grid::new("metadata").num_columns(2).show(ui, |ui| {
+            for field in &mut self.fields {
+                ui.add_sized(
+                    [label_width, ui.spacing().interact_size.y],
+                    egui::Label::new(&field.label).truncate(),
+                )
+                .on_hover_text(&field.label);
+                if field.editable {
+                    let mut edit = egui::TextEdit::singleline(&mut field.value)
+                        .id_salt(&field.key)
+                        .desired_width(value_width);
+                    if matches!(field.key.as_bytes(), b"CreationDate" | b"ModDate") {
+                        edit = edit.hint_text("D:YYYYMMDDHHmmSS");
+                    }
+                    ui.add(edit);
+                } else {
+                    ui.weak("Non-text value");
+                }
+                ui.end_row();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.new_key)
+                    .hint_text("Custom field name")
+                    .desired_width(ui.available_width().min(135.0)),
+            );
+            if ui
+                .add_enabled(
+                    !self.new_key.trim().is_empty(),
+                    egui::Button::new("Add field"),
+                )
+                .clicked()
+            {
+                let label = self.new_key.trim().to_string();
+                let key = Name::from(label.as_str());
+                if label.chars().any(char::is_control) || label.starts_with('/') {
+                    self.error = Some(
+                        "Enter a field name without a leading slash or control characters.".into(),
+                    );
+                } else if self.fields.iter().any(|f| f.key == key)
+                    || doc
+                        .info()
+                        .is_some_and(|info| info.get(key.as_bytes()).is_some())
+                {
+                    self.error = Some("A field with that name already exists.".into());
+                } else {
+                    self.fields.push(MetadataField {
+                        key,
+                        label,
+                        original: String::new(),
+                        value: String::new(),
+                        editable: true,
+                    });
+                    self.new_key.clear();
+                    self.error = None;
+                }
+            }
+        });
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.weak("Clear a value to remove it. Apply changes, then save the PDF.");
+        let mut apply = false;
+        ui.horizontal(|ui| {
+            let changed = self.fields.iter().any(|f| f.value != f.original);
+            apply = ui
+                .add_enabled(changed, egui::Button::new("Apply metadata"))
+                .clicked();
+            if ui
+                .add_enabled(self.is_dirty(), egui::Button::new("Reset"))
+                .clicked()
+            {
+                *self = Self::from_document(doc);
+            }
+        });
+        apply.then(|| {
+            self.fields
+                .iter()
+                .filter(|f| f.value != f.original)
+                .map(|f| {
+                    (
+                        f.key.clone(),
+                        (!f.value.is_empty()).then(|| f.value.clone()),
+                    )
+                })
+                .collect()
+        })
+    }
 }
 
 fn objects_tab(ui: &mut egui::Ui, doc: &Document, insp: &mut Inspector) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Object");
         let field = ui.add(
             egui::TextEdit::singleline(&mut insp.object_input)
@@ -841,6 +1099,8 @@ fn field_style_controls(
     let before = style.clone();
     let da = &mut style.appearance;
     egui::ComboBox::from_id_salt("font-resource")
+        .width(ui.available_width().min(160.0))
+        .truncate()
         .selected_text(
             da.font
                 .as_ref()
@@ -915,4 +1175,79 @@ fn field_style_controls(
         }
     });
     *style != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_field_text_does_not_set_inspector_minimum_width() {
+        let ctx = egui::Context::default();
+        let mut viewer = Viewer::blank(
+            ctx.clone(),
+            crate::settings::Settings {
+                check_updates: false,
+                ocr: false,
+                orient_on_open: false,
+                ..Default::default()
+            },
+        );
+        let doc = Document::open(super::super::quality_tests::fixture(1)).unwrap();
+        let mut update = doc.update();
+        let reference = ObjRef::new(4, 0);
+        let Object::Dict(mut field) = update.get(reference).unwrap() else {
+            panic!("missing fixture field")
+        };
+        let text = Object::String(atelier_syntax::PdfString::from_text(
+            &"LongUnbrokenFieldText".repeat(50),
+        ));
+        field.insert("T", text.clone());
+        field.insert("V", text);
+        field.insert("Ff", Object::Integer(1));
+        update.set(reference, Object::Dict(field));
+        viewer.open_bytes(update.to_bytes().unwrap(), "Fields.pdf".into(), None);
+        viewer.inspector.tab = Tab::Fields;
+        let mut draw = |events| {
+            let mut remaining = egui::Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(900.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    viewer.inspector_panel(ui);
+                    remaining = ui.available_rect_before_wrap();
+                },
+            );
+            output.textures_delta.clear();
+            remaining.right()
+        };
+        let edge = draw(Vec::new());
+        assert!(
+            edge > 450.0,
+            "long field text forced the inspector wider: {edge}"
+        );
+        let from = egui::pos2(edge, 300.0);
+        let to = from + egui::vec2(160.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(vec![egui::Event::PointerMoved(from)]);
+        draw(vec![button(from, true)]);
+        draw(vec![egui::Event::PointerMoved(to)]);
+        draw(vec![button(to, false)]);
+        let resized = draw(Vec::new());
+        assert!(
+            resized > edge + 100.0,
+            "inspector would not shrink: {edge} to {resized}"
+        );
+    }
 }

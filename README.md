@@ -52,7 +52,9 @@ cmap-resources (BSD-3-Clause; see
 | `atelier-view` | Viewer logic without a window: page layout, the tile grid and cache, text selection and search |
 | `atelier-script` | The form-script sandbox: a JavaScript engine (Boa) with only the form's values and Acrobat's form helpers, run in a helper process |
 | `atelier-app` | The viewer window (`atelier-viewer`), built on eframe (winit, wgpu and egui) |
+| `atelier-convert` | Turns Word documents into PDFs: readers for OOXML, binary Word, RTF and OpenDocument, page layout, font subsetting and the PDF writer |
 | `atelier-cli` | The `atelier` command for inspecting and rendering files |
+| `atelier-ffi` | C interface to the engine, built as `atelier.dll` for other languages |
 
 Damaged files are read the way other viewers read them: a wrong `/Length`, wrong
 object offsets, a broken `startxref` or a missing xref table are repaired by
@@ -67,6 +69,25 @@ cargo run --release -p atelier-cli -- info some.pdf
 ```
 
 The viewer needs Rust 1.95 or newer; the library crates build with 1.85.
+
+### Scan performance benchmark
+
+Run the headless viewer benchmark against a built-in 20-page synthetic scan.
+It reports document load time, the first visible tile, orientation decisions,
+and the first sharp render of each of the first three pages at its final rotation.
+
+```sh
+cargo test --locked -p atelier-app measure_scan_pipeline -- --ignored --nocapture
+```
+
+Set `ATELIER_QA_OCR_MODELS` to the folder containing Atelier's pinned OCR models
+to also report time to first searchable page and sustained OCR throughput.
+`ATELIER_QA_OPEN_PDF` substitutes a local PDF, and `ATELIER_QA_OCR_WORKERS`
+overrides the automatic worker count. Set `ATELIER_QA_STRICT=1` to fail when
+the first tile exceeds one second, the first three pages exceed three seconds,
+or enabled OCR falls below one page per second. Use the same input, build
+profile, model files, and hardware when comparing runs. The headless test
+measures the viewer pipeline through tile delivery.
 
 ## Releases and updates
 
@@ -102,6 +123,9 @@ pages while another tab is in front. Opening a file that is already open
 brings its tab forward. The ⏷ beside Open lists the last 12 files, which also
 show on the start screen; a file that has gone is taken off the list when
 picked. Closing the window asks about each tab with unsaved changes in turn.
+Enable **Reopen the previous workspace on startup** in Settings to restore
+saved files, window groups, the active tab, page, and zoom when opening Atelier
+without a file. Crash recovery handles unsaved edits separately.
 
 ## Marking up
 
@@ -123,12 +147,56 @@ The **Mark** menu:
   Settings provides a preview, named signature copies, selection, replacement and deletion,
   plus an option to offer certificate signing after placing ink.
 
+Use **Tools → Mark** to place a **Rectangle**, **Ellipse**, or **Text Box**.
+Click on the page, then set the position, size, and color. Select a box to
+show corner handles. Drag its body to move it or drag a corner to resize it.
+Right-click a box created in Atelier to change its text, color, or exact
+dimensions, including after saving and reopening the PDF.
+
 Right-click ink, including saved ink, to edit, redraw or remove it. The drawing
 bar provides a stroke eraser, erase-last-stroke and clear controls. Changes to colour
 and width apply when the drawing is committed. Ctrl/Cmd+Z undoes annotation
 additions, removals and comment edits (up to 100 operations). Marks are saved as standard Highlight, Text and Ink
 annotations (also Underline and StrikeOut), each with its own appearance, so
 other PDF apps show them too.
+
+## Creating a PDF
+
+Choose **File → New PDF** and start typing on the page. Atelier flows the
+text through columns and adds pages as you write. Click existing text to
+place the caret, or drag to select it. Use **Insert** to add paragraphs,
+headings, PNG/JPEG images, tables, and bar or line charts.
+
+**Layout** opens the paper, margin, column, typography, and baseline controls
+alongside the page. Layout changes reflow the document as you make them.
+**Guides** shows the non-printing margin, column, and baseline lines.
+Drag a block's grip to reorder or align it, or drag a side handle to change
+its width with snapping at the half-column and full-column guides. Use
+**Block** for alignment, width, and color, or double-click an image or chart
+to open its controls.
+
+**Save** writes the editable project into the PDF and leaves the editor open.
+**Done** applies the edits and returns to PDF viewing. After reopening the
+PDF, choose **Edit Document** to keep editing. Reflow preserves annotations
+on retained pages and stops if it would remove an annotated page or replace
+externally edited page content.
+
+Click a table cell and type a value or a formula such as `=A1*B1` or
+`=SUM(A1:A4)`. **Tab** moves across cells, **Enter** moves down, and
+**Esc** restores the value from before the current edit. You can paste
+a tab-separated range from a spreadsheet. The computed results appear
+in the PDF, and the formulas stay editable when you reopen the project.
+
+Drag across cells or Shift-click to select a range. Use Shift-arrow keys
+to extend the selection when the grid has focus. Copy and paste the range
+with the usual shortcuts or the table's context menu. Copies retain formulas
+as written, with empty fields for the covered portion of merged cells.
+
+Drag numbered row handles or lettered column handles to reorder them, or
+click **+** at a boundary to insert. Right-click a selection or open **⋯**
+on the table to merge it. **Split cell** restores covered cells or divides
+one cell side by side or top and bottom. Use the usual undo and redo
+shortcuts or the table menu to step through changes to the active table.
 
 ## Document security
 
@@ -210,6 +278,32 @@ The same is available from the command line: `atelier keygen`, `atelier protect`
 `atelier unprotect`, and every other command opens a protected file given `--key` or
 `--passphrase`. A key made by `keygen` is written unlocked; keep the file safe.
 
+## Converting Word files to PDF
+
+Atelier reads Word files and sets them in pages with its own code: no other
+program is run, macros are never looked at, and nothing a document links to is
+opened. It reads `.docx`, `.docm`, `.dotx`, `.dotm`, `.doc` and `.dot` (Word 97
+and later), `.rtf` and `.odt`, going by what is in a file, not its name.
+
+- **Command line.** `atelier convert <file or folder>... [-o <folder>]
+  [--recursive] [--overwrite]`. A folder converts the Word files in it. The PDFs
+  go beside their originals or in `-o`.
+- **In the app.** *File > Convert Word to PDF > Word Files…* converts one file
+  to a PDF saved where you choose; several files, or *Folder of Word Files…*,
+  become PDFs beside their originals. The PDFs open when they are made, and
+  the notice in the toolbar says where they went and what did not carry over.
+- **In Explorer.** The Windows installer can add *Convert to PDF with Atelier* to
+  the right-click menu of Word files, and *Convert Word files to PDF with
+  Atelier* to that of folders. On Windows 11 they are under *Show more options*.
+
+It carries over styles, lists, tables, headers and footers, footnotes, fields,
+links, sections, columns, and PNG, JPEG, GIF and BMP pictures. Fonts are embedded
+when their licence allows. Line and page breaks can differ from Word's. Not
+drawn yet: charts, SmartArt, shapes, EMF, WMF and TIFF pictures; text is not
+wrapped around floating objects, equations are plain text, and right-to-left and
+Indic scripts are not shaped. Most of these are reported when a file converts,
+so check the PDF when a note appears.
+
 ## Organizing pages
 
 Use **Organize** in the toolbar to open a page grid. Select pages using the
@@ -221,18 +315,42 @@ Move to start/end, rotate and export work on the selected pages.
 - **Split…** exports two new PDFs at a page boundary.
 - **Export…** saves the selected pages as a separate PDF.
 - **Print selected…** opens the Print dialog on the selected pages.
+- **Find blank pages…** previews proposed removals and highlights detected copier
+  streaks and exposed scan edges. Artifact candidates start unchecked. In the
+  review, use Up and Down to navigate and Space to change a page's selection.
+- **Undo removal** restores the last removal before saving. Ctrl/Cmd+Z and
+  Ctrl/Cmd+Shift+Z step through ordinary page, form, and annotation edits.
+- **Scan cleanup…** previews automatic deskew and edge trimming, manual crop
+  margins, and optional streak covering on the selected pages. Save writes a
+  cleaned copy. Crop and streak covering preserve underlying source content.
 
-Use **File → Secure Redaction…** to open the redaction toolbar on
+Use **File → Page Labels and Bookmarks…** to apply labels to a range, add
+bookmarks, or rename them. Explicit labels and retained local bookmark
+destinations follow pages when reordered or exported. **File → Compare with
+PDF…** compares a second document using linked navigation, visual overlay,
+nearby text-based page matching, and word differences.
+
+The markup menu includes rectangles, ellipses, arrows, and text boxes. Use
+**Move and Resize Annotations** to adjust marks added during the current editing
+session. Use **File → Secure Redaction…** to open the redaction toolbar on
 the main canvas. Drag an area, select text, click an image, or mark detected
 table cells while using the usual zoom, pan, and page navigation. Each
-selection becomes one or more marks.
+selection becomes one or more marks. **Find text…** searches all pages for a word,
+phrase, or regular expression. Review and select the matches before marking
+them. Pending marks stay with their tab until export or explicit discard. Right-click
+selected text to mark it directly. The image context menu can mark an image
+for redaction, copy its pixels, or save it as a PNG.
 
 **Preserve text and vectors** rebuilds supported image objects and inline
 images, embedded outline fonts including Identity-V vertical text, and
 Type 3 fonts with supported vector and inline stencil glyphs. It removes
 glyphs and image pixels that overlap marks and reconstructs the visible
-parts of crossing axis-aligned filled rectangles. Export stops on unsupported
-content. **Export page images** is available for complex pages. Both modes
+parts of crossing axis-aligned filled rectangles. Page transparency groups,
+supported blend modes, opacity, and solid color overrides are supported.
+Non-device color overrides and blend spaces are resolved to RGB without
+carrying the source profiles into the copy. Export stops on unsupported
+content such as graphics-state soft masks. **Export page images** is available
+for complex pages. Both modes
 rebuild the PDF and omit attachments, forms, annotations, document metadata,
 and revision history. Before saving, Atelier reopens the copy and verifies
 the generated objects and marked regions.
@@ -245,8 +363,9 @@ applies one style to every configurable button. macOS uses its native titlebar
 so window controls retain the system's vertical placement.
 
 Saving page deletion uses a full rewrite, but tracked history can still retain earlier
-page snapshots. Deleting a page is not secure erasure. Extracting pages into a new file
-omits source-level forms/bookmarks and begins a fresh history.
+page snapshots. Use the raster redaction workflow for a copy that excludes
+source history. Extracting pages into a new file omits source-level forms and
+begins a fresh history.
 
 ## Finding tables and form fields
 
@@ -405,6 +524,10 @@ links that launch programs, print scripts) ever runs.
 | Page Up, Page Down, Space, Home, End, arrows | Move through the document |
 | Drag | Select text; Ctrl+C copies it, Esc clears it |
 | Ctrl+F, Enter, Shift+Enter, F3 | Search, next match, previous match |
+## Using the engine from .NET
+
+`dotnet/` holds `Atelier.Net`, a NuGet package that calls the engine in-process
+through P/Invoke. See [dotnet/README.md](dotnet/README.md).
 
 ## The `atelier` command
 

@@ -24,6 +24,14 @@ const MAX_DEPTH: usize = 32;
 
 /// The file's bookmarks (/Outlines), in order.
 pub fn bookmarks(doc: &Document) -> Vec<OutlineItem> {
+    bookmark_objects(doc)
+        .into_iter()
+        .map(|(_, item)| item)
+        .collect()
+}
+
+/// Local outline entries and the PDF dictionaries that own their titles.
+pub fn bookmark_objects(doc: &Document) -> Vec<(ObjRef, OutlineItem)> {
     let mut out = Vec::new();
     let Ok(catalog) = doc.catalog() else {
         return out;
@@ -54,7 +62,7 @@ fn walk(
     pages: &HashMap<ObjRef, usize>,
     names: &HashMap<String, Object>,
     seen: &mut std::collections::HashSet<ObjRef>,
-    out: &mut Vec<OutlineItem>,
+    out: &mut Vec<(ObjRef, OutlineItem)>,
 ) {
     while let Some(r) = next.take() {
         if depth > MAX_DEPTH || out.len() >= MAX_ITEMS || !seen.insert(r) {
@@ -69,12 +77,15 @@ fn walk(
         };
         let dest = destination(doc, &item, names);
         let (page, top) = dest.map_or((None, None), |d| target(doc, &d, pages));
-        out.push(OutlineItem {
-            title,
-            depth,
-            page,
-            top,
-        });
+        out.push((
+            r,
+            OutlineItem {
+                title,
+                depth,
+                page,
+                top,
+            },
+        ));
         let mut child = item.get(b"First").and_then(Object::as_reference);
         walk(doc, &mut child, depth + 1, pages, names, seen, out);
         *next = item.get(b"Next").and_then(Object::as_reference);

@@ -10,7 +10,12 @@ pub enum Command {
     Settings,
     CheckUpdates,
     Quit,
+    NewPdf,
+    EditPdfLayout,
+    EditPdfCanvas,
     Open,
+    ConvertWord,
+    ConvertWordFolder,
     OpenRecent(usize),
     ClearRecent,
     #[cfg(windows)]
@@ -20,7 +25,6 @@ pub enum Command {
     Save,
     SaveAs,
     SaveCopy,
-    Encrypt,
     Protect,
     Sign,
     Print,
@@ -36,6 +40,14 @@ pub enum Command {
     Highlight,
     Comment,
     Draw,
+    Rectangle,
+    Ellipse,
+    TextBox,
+    DrawRectangle,
+    DrawEllipse,
+    DrawArrow,
+    DrawTextBox,
+    EditAnnotationGeometry,
     InkSignature,
     BackInk,
     DetectFields,
@@ -48,9 +60,12 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ActualSize,
+    LayoutGuides,
     FitWidth,
     FitPage,
     SideBySide,
+    ComparePdfs,
+    EditNavigation,
     RedactCopy,
     Organize,
     PreviousPage,
@@ -97,7 +112,10 @@ impl Command {
                 | Settings
                 | CheckUpdates
                 | Quit
+                | NewPdf
                 | Open
+                | ConvertWord
+                | ConvertWordFolder
                 | OpenRecent(_)
                 | ClearRecent
                 | ReopenClosedTab
@@ -142,8 +160,21 @@ const MARK: &[Entry] = &[
     Item(C::Highlight, "Highlight Selected Text", ""),
     Check(C::Comment, "Add a Comment", ""),
     Check(C::Draw, "Draw", ""),
+    Check(C::Rectangle, "Rectangle", ""),
+    Check(C::Ellipse, "Ellipse", ""),
+    Check(C::TextBox, "Text Box", ""),
+    Item(C::DrawRectangle, "Draw Rectangle", ""),
+    Item(C::DrawEllipse, "Draw Ellipse", ""),
+    Item(C::DrawArrow, "Draw Arrow", ""),
+    Item(C::DrawTextBox, "Draw Text Box", ""),
+    Item(C::EditAnnotationGeometry, "Move and Resize Annotations", ""),
     Check(C::InkSignature, "Ink Signature…", ""),
     Item(C::BackInk, "Back Ink with a Certificate…", ""),
+];
+
+pub(crate) const CONVERT: &[Entry] = &[
+    Item(C::ConvertWord, "Word Files…", ""),
+    Item(C::ConvertWordFolder, "Folder of Word Files…", ""),
 ];
 
 /// The menus, in menu-bar order. The Mac adds its own application and
@@ -152,8 +183,12 @@ pub const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "File",
         entries: &[
+            Item(C::NewPdf, "New PDF", "Mod+N"),
+            Item(C::EditPdfLayout, "Edit PDF Layout", ""),
+            Item(C::EditPdfCanvas, "Edit Document", ""),
             Item(C::Open, "Open…", "Mod+O"),
             Recent,
+            Sub("Convert Word to PDF", CONVERT),
             #[cfg(windows)]
             Item(C::ShowInExplorer, "Show in File Explorer", ""),
             Separator,
@@ -162,9 +197,10 @@ pub const MENUS: &[MenuDef] = &[
             Item(C::Save, "Save", "Mod+S"),
             Item(C::SaveAs, "Save As…", "Mod+Shift+S"),
             Item(C::SaveCopy, "Save a Copy…", ""),
+            Item(C::ComparePdfs, "Compare with PDF…", ""),
+            Item(C::EditNavigation, "Page Labels and Bookmarks…", ""),
             Item(C::RedactCopy, "Secure Redaction…", ""),
             Separator,
-            Item(C::Encrypt, "Encrypt a Copy…", ""),
             Item(C::Protect, "Protect with OpenPGP…", ""),
             Item(C::Sign, "Sign with Certificate…", ""),
             Separator,
@@ -190,6 +226,7 @@ pub const MENUS: &[MenuDef] = &[
     MenuDef {
         title: "View",
         entries: &[
+            Check(C::LayoutGuides, "Layout Guides", ""),
             Check(C::Sidebar, "Sidebar", "F4"),
             Check(C::Comments, "Comments", ""),
             Check(C::Inspector, "Inspector", "F12"),

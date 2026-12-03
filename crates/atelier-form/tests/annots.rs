@@ -442,3 +442,72 @@ fn review_decisions_survive_save_reopen_and_reversal() {
         session = Session::new(std::sync::Arc::new(reopened));
     }
 }
+
+#[test]
+fn editable_boxes_save_standard_subtypes_and_appearances() {
+    use atelier_form::BoxContent;
+
+    let base = doc();
+    let mut session = Session::new(base.clone());
+    assert!(atelier_form::box_text_fits(&base, "Résumé", 100.0, 35.0));
+    assert!(!atelier_form::box_text_fits(&base, "A\nB", 100.0, 20.0));
+    for (content, bounds) in [
+        (BoxContent::Rectangle, [20.0, 20.0, 80.0, 50.0]),
+        (BoxContent::Ellipse, [100.0, 20.0, 170.0, 50.0]),
+        (
+            BoxContent::Text("Résumé".into()),
+            [20.0, 125.0, 120.0, 160.0],
+        ),
+    ] {
+        session.add_annot(
+            0,
+            NewAnnot {
+                markup: Markup::Box { content, bounds },
+                color: [0.8, 0.0, 0.0],
+            },
+        );
+    }
+    let built = session.build().unwrap().doc;
+    let saved = Document::open(built.data().to_vec()).unwrap();
+    let page = &saved.pages().unwrap()[0];
+    let list = saved.get_key(&page.dict, b"Annots").unwrap();
+    let kinds: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            saved
+                .resolve_dict(item)
+                .unwrap()
+                .get(b"Subtype")
+                .unwrap()
+                .as_name()
+                .unwrap()
+                .0
+                .clone()
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [b"Square".to_vec(), b"Circle".to_vec(), b"FreeText".to_vec()]
+    );
+    let render = render_page(
+        &saved,
+        page,
+        &RenderOptions {
+            scale: 1.0,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .pixmap;
+    for (x0, y0, x1, y1) in [(20, 20, 80, 50), (100, 20, 170, 50), (20, 125, 120, 160)] {
+        assert!(
+            (x0..x1).any(|x| (y0..y1).any(|y| {
+                let [r, g, b, _] = render.pixel(x, 199 - y);
+                r > g.saturating_add(50) && r > b.saturating_add(50)
+            })),
+            "annotation at {x0}, {y0} did not render"
+        );
+    }
+}

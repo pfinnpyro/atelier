@@ -42,6 +42,7 @@ ChangesAssociations=yes
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 Name: "pdfassoc"; Description: "Offer Atelier in &Open with for PDF files"; GroupDescription: "PDF files:"
+Name: "wordconvert"; Description: "Add ""Convert to PDF"" to the right-click menu for &Word files and folders"; GroupDescription: "Word files:"
 
 [Files]
 Source: "{#BinaryDir}\atelier-viewer.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -63,6 +64,48 @@ Root: HKA; Subkey: "Software\Atelier\Capabilities"; ValueType: string; ValueName
 Root: HKA; Subkey: "Software\Atelier\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "View, fill in and inspect PDF files."; Tasks: pdfassoc
 Root: HKA; Subkey: "Software\Atelier\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "Atelier.PDF"; Tasks: pdfassoc
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Atelier"; ValueData: "Software\Atelier\Capabilities"; Flags: uninsdeletevalue; Tasks: pdfassoc
+
+; "Convert to PDF with Atelier" in Explorer's right-click menu (under "Show
+; more options" on Windows 11) for Word files, and for folders of them.
+; The converting is done in crates/atelier-convert.
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.docx\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: ""; ValueData: "Convert to PDF with Atelier"; Flags: uninsdeletekey; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.docx\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\atelier-viewer.exe,0"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.docx\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.docx\shell\Atelier.ConvertToPdf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\atelier-viewer.exe"" --convert-to-pdf ""%1"""; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.doc\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: ""; ValueData: "Convert to PDF with Atelier"; Flags: uninsdeletekey; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.doc\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\atelier-viewer.exe,0"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.doc\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.doc\shell\Atelier.ConvertToPdf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\atelier-viewer.exe"" --convert-to-pdf ""%1"""; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.docm\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: ""; ValueData: "Convert to PDF with Atelier"; Flags: uninsdeletekey; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.docm\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\atelier-viewer.exe,0"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.docm\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.docm\shell\Atelier.ConvertToPdf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\atelier-viewer.exe"" --convert-to-pdf ""%1"""; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dotx\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: ""; ValueData: "Convert to PDF with Atelier"; Flags: uninsdeletekey; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dotx\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\atelier-viewer.exe,0"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dotx\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dotx\shell\Atelier.ConvertToPdf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\atelier-viewer.exe"" --convert-to-pdf ""%1"""; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dotm\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: ""; ValueData: "Convert to PDF with Atelier"; Flags: uninsdeletekey; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dotm\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\atelier-viewer.exe,0"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dotm\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dotm\shell\Atelier.ConvertToPdf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\atelier-viewer.exe"" --convert-to-pdf ""%1"""; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dot\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: ""; ValueData: "Convert to PDF with Atelier"; Flags: uninsdeletekey; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dot\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\atelier-viewer.exe,0"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dot\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.dot\shell\Atelier.ConvertToPdf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\atelier-viewer.exe"" --convert-to-pdf ""%1"""; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.rtf\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: ""; ValueData: "Convert to PDF with Atelier"; Flags: uninsdeletekey; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.rtf\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\atelier-viewer.exe,0"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.rtf\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.rtf\shell\Atelier.ConvertToPdf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\atelier-viewer.exe"" --convert-to-pdf ""%1"""; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.odt\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: ""; ValueData: "Convert to PDF with Atelier"; Flags: uninsdeletekey; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.odt\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\atelier-viewer.exe,0"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.odt\shell\Atelier.ConvertToPdf"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.odt\shell\Atelier.ConvertToPdf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\atelier-viewer.exe"" --convert-to-pdf ""%1"""; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\Directory\shell\Atelier.ConvertWordToPdf"; ValueType: string; ValueName: ""; ValueData: "Convert Word files to PDF with Atelier"; Flags: uninsdeletekey; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\Directory\shell\Atelier.ConvertWordToPdf"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\atelier-viewer.exe,0"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\Directory\shell\Atelier.ConvertWordToPdf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\atelier-viewer.exe"" --convert-to-pdf ""%1"""; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\Atelier.ConvertWordToPdf"; ValueType: string; ValueName: ""; ValueData: "Convert Word files to PDF with Atelier"; Flags: uninsdeletekey; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\Atelier.ConvertWordToPdf"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\atelier-viewer.exe,0"; Tasks: wordconvert
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\Atelier.ConvertWordToPdf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\atelier-viewer.exe"" --convert-to-pdf ""%V"""; Tasks: wordconvert
 
 [Run]
 Filename: "{app}\atelier-viewer.exe"; Description: "Open Atelier"; Flags: nowait postinstall skipifsilent

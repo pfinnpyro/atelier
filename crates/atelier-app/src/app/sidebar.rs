@@ -168,12 +168,12 @@ impl Viewer {
         egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(240.0)
-            .min_size(200.0)
+            .size_range(super::controls::sidebar_width(ui, 150.0))
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 let current = self.current_page();
                 let count = self.open.as_ref().map_or(0, |o| o.layout.page_count());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(current > 0, crate::icons::Icon::Left.button())
                         .on_hover_text("Previous page")
@@ -187,15 +187,27 @@ impl Viewer {
                             .align(egui::Align2::CENTER_CENTER)
                             .hint_text("Page"),
                     );
-                    if resp.lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        && let Ok(n) = self.page_input.trim().parse::<usize>()
-                    {
-                        self.go_to_page(n.saturating_sub(1));
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        let input = self.page_input.trim();
+                        let label = self
+                            .open
+                            .as_ref()
+                            .and_then(|o| o.page_labels.as_ref())
+                            .and_then(|labels| labels.iter().position(|label| label == input));
+                        if let Some(page) = label
+                            .or_else(|| input.parse::<usize>().ok().map(|n| n.saturating_sub(1)))
+                        {
+                            self.go_to_page(page);
+                        }
                     }
                     if !resp.has_focus() {
                         self.page_input = if count > 0 {
-                            (current + 1).to_string()
+                            self.open
+                                .as_ref()
+                                .and_then(|o| o.page_labels.as_ref())
+                                .and_then(|labels| labels.get(current))
+                                .cloned()
+                                .unwrap_or_else(|| (current + 1).to_string())
                         } else {
                             String::new()
                         };
@@ -302,7 +314,7 @@ impl Viewer {
                     }
                 });
                 if self.sidebar.tab == Tab::Pages {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut self.sidebar.spreads, "Thumbnail spreads");
                         ui.weak(format!("{count} pages"));
                     });

@@ -11,6 +11,8 @@ atelier-filters.workspace = true
 atelier-raster.workspace = true
 atelier-render.workspace = true
 atelier-syntax.workspace = true
+atelier-view.workspace = true
+roxmltree = "0.21"
 
 [lints]
 workspace = true

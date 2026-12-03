@@ -1,5 +1,6 @@
 //! Security export workflows and signing identity selection.
 use super::Viewer;
+use atelier_syntax::Permissions;
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -13,12 +14,22 @@ enum SigningSource {
     WindowsStore,
 }
 
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum ExportMode {
+    Encrypt,
+    Unencrypted,
+    Sign,
+}
+
 #[derive(Default)]
 pub(super) struct SecurityUi {
     pub open: bool,
-    signing: bool,
+    remove_encryption: bool,
     password: String,
     confirm: String,
+    owner: String,
+    confirm_owner: String,
+    permissions: i32,
     certificate: Option<PathBuf>,
     key: Option<PathBuf>,
     key_password: String,
@@ -30,11 +41,11 @@ pub(super) struct SecurityUi {
 }
 
 impl Viewer {
-    pub(super) fn open_security(&mut self, signing: bool) {
+    pub(super) fn open_signing(&mut self) {
         self.commit_ink();
         self.finish_editing(true);
+        self.security.key_password.clear();
         self.security.open = true;
-        self.security.signing = signing;
     }
 
     pub(super) fn security_window(&mut self, ctx: &egui::Context) {
@@ -61,20 +72,14 @@ impl Viewer {
         }
         let mut open = true;
         let mut export = false;
-        egui::Window::new("Document security")
-            .open(&mut open).collapsible(false).resizable(false).default_width(460.0)
-            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(18.0))
+        egui::Window::new("Sign with certificate")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
             .show(ctx, |ui| {
                 let s = &mut self.security;
                 ui.add_enabled_ui(s.job.is_none(), |ui| {
-                    let was_signing = s.signing;
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut s.signing, false, "Encrypt a copy");
-                        ui.selectable_value(&mut s.signing, true, "Sign with certificate");
-                    });
-                    if was_signing != s.signing { s.key_password.clear(); s.password.clear(); s.confirm.clear(); }
-                    ui.separator();
-                    if s.signing {
                         ui.label("Signs the entire current revision, including any ink signatures you placed. Later edits will be a separate revision.");
                         ui.label("Choose a file identity or an available system certificate. Inspect exported signatures in the Signatures sidebar. Revocation is not checked.");
                         let previous = s.source;
@@ -106,49 +111,107 @@ impl Viewer {
                         if s.source == SigningSource::Pem || s.source == SigningSource::Pkcs12 {
                             ui.add(egui::TextEdit::singleline(&mut s.key_password).password(true));
                         }
-                    } else {
-                        ui.label("AES-256 encryption (PDF 2.0, revision 6). A password will be required to open the exported copy.");
-                        ui.label("Password (ASCII, up to 127 bytes)");
-                        ui.add(egui::TextEdit::singleline(&mut s.password).password(true));
-                        ui.label("Confirm password");
-                        ui.add(egui::TextEdit::singleline(&mut s.confirm).password(true));
-                        ui.weak("This pass uses the same password for opening and full access. Permissions are unrestricted after opening.");
-                    }
-                    ui.add_space(10.0);
-                    let ready = self.open.is_some() && if s.signing {
-                        match s.source {
-                            SigningSource::Pem => s.certificate.is_some() && s.key.is_some(),
-                            SigningSource::Pkcs12 => s.identity.is_some(),
-                            #[cfg(windows)]
-                            SigningSource::WindowsStore => s.windows.selected.is_some(),
-                        }
-                    } else { !s.password.is_empty() && s.password == s.confirm && s.password.is_ascii() && s.password.len() <= 127 };
-                    export = ui.add_enabled(ready, egui::Button::new(if s.signing { "Sign and export copy…" } else { "Export encrypted copy…" })).clicked();
+                    let ready = self.open.is_some() && match s.source {
+                        SigningSource::Pem => s.certificate.is_some() && s.key.is_some(),
+                        SigningSource::Pkcs12 => s.identity.is_some(),
+                        #[cfg(windows)]
+                        SigningSource::WindowsStore => s.windows.selected.is_some(),
+                    };
+                    export = ui.add_enabled(ready, egui::Button::new("Sign and export copy…")).clicked();
                 });
-                if self.security.job.is_some() { ui.spinner(); ui.label("Preparing secure copy…"); }
+                if self.security.job.is_some() {
+                    ui.spinner();
+                }
             });
         self.security.open = open;
         if !open {
-            self.security.password.clear();
-            self.security.confirm.clear();
             self.security.key_password.clear();
         }
         if export {
-            self.start_security_export();
+            self.start_security_export(ExportMode::Sign);
         }
     }
 
-    fn start_security_export(&mut self) {
+    pub(super) fn begin_inspector_security(&mut self, doc: &atelier_syntax::Document) {
+        self.security.clear_encryption_passwords();
+        self.security.remove_encryption = doc.is_encrypted();
+        self.security.permissions =
+            Permissions::from_flags(doc.permissions().unwrap_or(-4)).flags();
+    }
+
+    pub(super) fn inspector_security(&mut self, ui: &mut egui::Ui, encrypted: bool) {
+        let password_width = ui.available_width().min(200.0);
+        let s = &mut self.security;
+        let mut export = None;
+        ui.add_enabled_ui(s.job.is_none(), |ui| {
+            if encrypted && ui.checkbox(&mut s.remove_encryption, "Disable encryption in exported copy").changed() {
+                s.clear_encryption_passwords();
+            }
+            if encrypted && s.remove_encryption {
+                ui.label("Anyone with the exported PDF can open it. The original stays encrypted.");
+                if ui.button("Export unencrypted copy…").clicked() {
+                    export = Some(ExportMode::Unencrypted);
+                }
+            } else {
+                        ui.label("Opening password (optional, up to 127 printable ASCII characters)");
+                        ui.add(egui::TextEdit::singleline(&mut s.password).password(true).desired_width(password_width));
+                        ui.label("Confirm opening password");
+                        ui.add(egui::TextEdit::singleline(&mut s.confirm).password(true).desired_width(password_width));
+                        ui.label("Owner password (grants full access)");
+                        ui.add(egui::TextEdit::singleline(&mut s.owner).password(true).desired_width(password_width));
+                        ui.label("Confirm owner password");
+                        ui.add(egui::TextEdit::singleline(&mut s.confirm_owner).password(true).desired_width(password_width));
+                        ui.label("Allow readers to");
+                        for (bit, label) in [
+                            (Permissions::PRINT, "Print"),
+                            (Permissions::HIGH_QUALITY_PRINT, "Print at high quality"),
+                            (Permissions::COPY, "Copy content"),
+                            (Permissions::MODIFY, "Edit content"),
+                            (Permissions::ANNOTATE, "Add or edit annotations"),
+                            (Permissions::FILL_FORMS, "Fill forms"),
+                            (Permissions::ASSEMBLE, "Assemble pages"),
+                        ] {
+                            let mut allowed = s.permissions & bit != 0;
+                            if ui.add_enabled_ui(bit != Permissions::HIGH_QUALITY_PRINT || s.permissions & Permissions::PRINT != 0, |ui| {
+                                ui.checkbox(&mut allowed, label)
+                            }).inner.changed() {
+                                if allowed {
+                                    s.permissions |= bit;
+                                } else {
+                                    s.permissions &= !bit;
+                                    if bit == Permissions::PRINT {
+                                        s.permissions &= !Permissions::HIGH_QUALITY_PRINT;
+                                    }
+                                }
+                            }
+                        }
+                        ui.weak("Restrictions require an owner password distinct from the opening password. They apply in viewers that honor PDF permissions.");
+                if ui.add_enabled(s.encryption_ready(), egui::Button::new("Export encrypted copy…")).clicked() {
+                    export = Some(ExportMode::Encrypt);
+                }
+            }
+        });
+        if s.job.is_some() {
+            ui.spinner();
+        }
+        if let Some(mode) = export {
+            self.start_security_export(mode);
+        }
+    }
+
+    fn start_security_export(&mut self, mode: ExportMode) {
         self.commit_ink();
         self.finish_editing(true);
-        self.rebuild(&std::collections::HashSet::new(), false);
+        if !self.try_rebuild(&std::collections::HashSet::new(), false) {
+            return;
+        }
         let Some(o) = &self.open else { return };
         let Some(path) = rfd::FileDialog::new()
             .add_filter("PDF documents", &["pdf"])
-            .set_file_name(if self.security.signing {
-                "signed.pdf"
-            } else {
-                "encrypted.pdf"
+            .set_file_name(match mode {
+                ExportMode::Sign => "signed.pdf",
+                ExportMode::Encrypt => "encrypted.pdf",
+                ExportMode::Unencrypted => "unencrypted.pdf",
             })
             .save_file()
         else {
@@ -165,7 +228,7 @@ impl Viewer {
             self.error = Some("Choose a new file for the security export.".into());
             return;
         }
-        if self.security.signing
+        if mode == ExportMode::Sign
             && [
                 &self.security.certificate,
                 &self.security.key,
@@ -187,10 +250,11 @@ impl Viewer {
             return;
         }
         let doc = o.doc.clone();
-        let signing = self.security.signing;
+        let permissions = Permissions::from_flags(self.security.permissions);
         let password = std::mem::take(&mut self.security.password);
-        self.security.confirm.clear();
+        let owner = std::mem::take(&mut self.security.owner);
         let key_password = std::mem::take(&mut self.security.key_password);
+        self.security.clear_encryption_passwords();
         let identity = match self.security.source {
             SigningSource::Pkcs12 => self
                 .security
@@ -218,23 +282,39 @@ impl Viewer {
             .name("security-export".into())
             .spawn(move || {
                 let result = (|| -> Result<String, String> {
-                    let bytes = if signing {
-                        let identity = identity.ok_or("Choose signing credentials")?;
-                        super::identity::sign_document(&doc, &author, &identity, &key_password)?
-                    } else {
-                        doc.update()
-                            .to_encrypted_bytes(&password, &password)
-                            .map_err(|e| e.to_string())?
+                    let (bytes, description) = match mode {
+                        ExportMode::Sign => {
+                            let identity = identity.ok_or("Choose signing credentials")?;
+                            (
+                                super::identity::sign_document(
+                                    &doc,
+                                    &author,
+                                    &identity,
+                                    &key_password,
+                                )?,
+                                "Certificate-signed",
+                            )
+                        }
+                        ExportMode::Encrypt => {
+                            let owner = if owner.is_empty() { &password } else { &owner };
+                            let bytes = doc
+                                .update()
+                                .to_encrypted_bytes_with_permissions(&password, owner, permissions)
+                                .map_err(|e| e.to_string())?;
+                            (bytes, "Encrypted")
+                        }
+                        ExportMode::Unencrypted => {
+                            let bytes = doc
+                                .update()
+                                .to_unencrypted_bytes()
+                                .map_err(|e| e.to_string())?;
+                            (bytes, "Unencrypted")
+                        }
                     };
                     super::write_replacing(&path, &bytes)
                         .map_err(|e| format!("Could not export {}: {e}", path.display()))?;
                     Ok(format!(
-                        "{} copy exported to {}.",
-                        if signing {
-                            "Certificate-signed"
-                        } else {
-                            "Encrypted"
-                        },
+                        "{description} copy exported to {}.",
                         path.display()
                     ))
                 })();
@@ -245,5 +325,28 @@ impl Viewer {
             Ok(_) => self.security.job = Some(rx),
             Err(e) => self.error = Some(format!("Could not start security export: {e}")),
         }
+    }
+}
+
+impl SecurityUi {
+    fn clear_encryption_passwords(&mut self) {
+        self.password.clear();
+        self.confirm.clear();
+        self.owner.clear();
+        self.confirm_owner.clear();
+    }
+
+    fn encryption_ready(&self) -> bool {
+        let printable = |s: &str| s.len() <= 127 && s.bytes().all(|b| (32..=126).contains(&b));
+        let unrestricted = Permissions::from_flags(self.permissions) == Permissions::ALL;
+        self.password == self.confirm
+            && self.owner == self.confirm_owner
+            && printable(&self.password)
+            && printable(&self.owner)
+            && if unrestricted {
+                !self.password.is_empty() || !self.owner.is_empty()
+            } else {
+                !self.owner.is_empty() && self.password != self.owner
+            }
     }
 }

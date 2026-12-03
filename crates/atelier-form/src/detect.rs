@@ -2278,6 +2278,7 @@ mod tests {
                 x1: 200.0,
                 y1: 100.0,
             },
+            declared_crop_box: None,
             crop_box: Rect {
                 x0: 0.0,
                 y0: 0.0,
@@ -2285,6 +2286,7 @@ mod tests {
                 y1: 100.0,
             },
             rotate: 0,
+            raw_rotate: 0,
             resources: Default::default(),
         };
         let scale = 2.0;

@@ -77,6 +77,64 @@ impl PageText {
     }
 }
 
+/// Wraps text at measured widths, preserving explicit line breaks.
+pub fn wrap_measured(text: &str, width: f64, w: impl Fn(&str) -> f64) -> Vec<String> {
+    wrap_measured_ranges(text, width, w)
+        .into_iter()
+        .map(|range| text[range].trim_end().to_owned())
+        .collect()
+}
+
+/// Wraps text at measured widths and returns byte ranges into the original text.
+/// A range includes its trailing spaces so editors can position the caret there.
+pub fn wrap_measured_ranges(
+    text: &str,
+    width: f64,
+    w: impl Fn(&str) -> f64,
+) -> Vec<std::ops::Range<usize>> {
+    let mut lines = Vec::new();
+    let mut offset = 0;
+    loop {
+        let tail = &text[offset..];
+        let end = offset + tail.find(['\r', '\n']).unwrap_or(tail.len());
+        let mut start = offset;
+        let mut cursor = start;
+        for word in text[offset..end].split_inclusive(' ') {
+            let next = cursor + word.len();
+            let trimmed = word.trim_end();
+            if !trimmed.is_empty() && w(text[start..next].trim_end()) > width {
+                if start < cursor {
+                    lines.push(start..cursor);
+                    start = cursor;
+                }
+                if w(trimmed) > width {
+                    for (i, ch) in word.char_indices() {
+                        let boundary = cursor + i;
+                        if start < boundary
+                            && w(text[start..boundary + ch.len_utf8()].trim_end()) > width
+                        {
+                            lines.push(start..boundary);
+                            start = boundary;
+                        }
+                    }
+                }
+            }
+            cursor = next;
+        }
+        lines.push(start..end);
+        if end == text.len() {
+            break;
+        }
+        offset = end
+            + if text[end..].starts_with("\r\n") {
+                2
+            } else {
+                1
+            };
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,5 +169,14 @@ mod tests {
             ],
         };
         assert_eq!(t.plain_text(), "ab c\nd");
+    }
+
+    #[test]
+    fn wrapping_retains_input_offsets_for_soft_wraps_and_crlf() {
+        let text = "Aé  B\r\nC\r\n";
+        let width = |line: &str| line.chars().count() as f64;
+        let lines = wrap_measured_ranges(text, 2.0, width);
+        assert_eq!(lines, [0..5, 5..6, 8..9, 11..11]);
+        assert_eq!(wrap_measured(text, 2.0, width), ["Aé", "B", "C", ""]);
     }
 }

@@ -25,8 +25,8 @@ pub use inspect::{
 };
 pub use layout::{Layout, PageGeom, ViewRect};
 pub use orient::{Basis, gray_of_rgba, upright_from_image, upright_page, upright_rotation};
-pub use outline::{OutlineItem, bookmarks, headings};
-pub use search::{SearchMatch, find_in_page};
+pub use outline::{OutlineItem, bookmark_objects, bookmarks, headings};
+pub use search::{SearchMatch, SearchPattern, find_in_page};
 pub use select::{Caret, Selection, hit_test, word_at};
 pub use tiles::{
     PREVIEW_SCALE, TILE_SIZE, TileCache, TileKey, scale_key, tiles_at_scale, tiles_for_view,

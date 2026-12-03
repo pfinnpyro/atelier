@@ -65,10 +65,14 @@ pub struct Page {
     pub obj_ref: Option<ObjRef>,
     pub dict: Dict,
     pub media_box: Rect,
+    /// The declared or inherited crop box before intersection with the media box.
+    pub declared_crop_box: Option<Rect>,
     /// The visible region: /CropBox clipped to the media box.
     pub crop_box: Rect,
     /// Clockwise rotation in degrees: 0, 90, 180 or 270.
     pub rotate: u16,
+    /// The declared or inherited /Rotate value before normalization.
+    pub raw_rotate: i64,
     /// The resource dictionary, inherited from ancestors when the page lacks one.
     pub resources: Dict,
 }
@@ -191,16 +195,16 @@ fn make_page(
     let media_box = rect(doc, &dict, b"MediaBox")?
         .or(inherited.media_box)
         .unwrap_or(Rect::LETTER);
-    let crop_box = rect(doc, &dict, b"CropBox")?
-        .or(inherited.crop_box)
+    let declared_crop_box = rect(doc, &dict, b"CropBox")?.or(inherited.crop_box);
+    let crop_box = declared_crop_box
         .and_then(|c| c.intersect(&media_box))
         .unwrap_or(media_box);
-    let rotate = doc
+    let raw_rotate = doc
         .get_key(&dict, b"Rotate")?
         .as_i64()
         .or(inherited.rotate)
         .unwrap_or(0);
-    let rotate = (((rotate % 360) + 360) % 360 / 90 * 90) as u16;
+    let rotate = (raw_rotate.rem_euclid(360) / 90 * 90) as u16;
     let resources = match doc.get_key(&dict, b"Resources")? {
         Object::Dict(d) => d,
         _ => inherited.resources.clone().unwrap_or_default(),
@@ -209,8 +213,10 @@ fn make_page(
         obj_ref,
         dict,
         media_box,
+        declared_crop_box,
         crop_box,
         rotate,
+        raw_rotate,
         resources,
     })
 }

@@ -276,7 +276,7 @@ impl Draft {
     }
 }
 
-fn encode_path(path: &Path) -> Vec<u8> {
+pub(super) fn encode_path(path: &Path) -> Vec<u8> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -292,7 +292,7 @@ fn encode_path(path: &Path) -> Vec<u8> {
     }
 }
 
-fn decode_path(bytes: Vec<u8>) -> io::Result<PathBuf> {
+pub(super) fn decode_path(bytes: Vec<u8>) -> io::Result<PathBuf> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStringExt;
@@ -445,7 +445,8 @@ impl Viewer {
                     .and_then(super::form::FormView::draft_value),
                 ink: (index == 0).then(|| self.annotate.draft_ink()).flatten(),
             };
-            if open.session.is_dirty()
+            if open.new_pdf
+                || open.session.is_dirty()
                 || open.recovery.restored()
                 || pending != PendingEdits::default()
             {

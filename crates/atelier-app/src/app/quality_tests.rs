@@ -53,22 +53,105 @@ fn wait_for(mut poll: impl FnMut() -> bool) {
     }
 }
 
+fn benchmark_scan(pages: usize) -> Vec<u8> {
+    use atelier_syntax::{Dict, Name, ObjRef, Object, Stream};
+
+    let text_doc = Document::open(fixture(1)).unwrap();
+    let mut text = text_doc.update();
+    let content = b"BT /Helv 13 Tf 16 TL 20 167 Td (Atelier Scan Benchmark) Tj T* (Receive the first page.) Tj T* (Page rotation and text.) Tj T* (Search forms and invoices.) Tj T* (Check the scanned copy.) Tj T* (The quick brown fox.) Tj T* (Quarterly report 2026.) Tj ET";
+    text.set(
+        ObjRef::new(5, 0),
+        Object::Stream(Stream {
+            dict: Dict::new(),
+            data: Arc::from(&content[..]),
+        }),
+    );
+    let text_doc = Document::open(text.to_bytes().unwrap()).unwrap();
+    let options = atelier_render::RenderOptions {
+        scale: 2.5,
+        annotations: false,
+        ..Default::default()
+    };
+    let image = atelier_render::render_page(&text_doc, &text_doc.pages().unwrap()[0], &options)
+        .unwrap()
+        .pixmap;
+    let scan = Document::open(fixture(pages)).unwrap();
+    let mut update = scan.update();
+    let mut image_dict = Dict::new();
+    image_dict.insert("Subtype", Object::Name(Name::from("Image")));
+    image_dict.insert("Width", Object::Integer(image.width() as i64));
+    image_dict.insert("Height", Object::Integer(image.height() as i64));
+    image_dict.insert("BitsPerComponent", Object::Integer(8));
+    image_dict.insert("ColorSpace", Object::Name(Name::from("DeviceGray")));
+    let image = update.add(Object::Stream(Stream {
+        dict: image_dict,
+        data: atelier_view::gray_of_rgba(image.data()).into(),
+    }));
+    update.set(
+        ObjRef::new(5, 0),
+        Object::Stream(Stream {
+            dict: Dict::new(),
+            data: Arc::from(&b"q 200 0 0 200 0 0 cm /Scan Do Q"[..]),
+        }),
+    );
+    for (index, page) in scan.pages().unwrap().iter().enumerate() {
+        let mut images = Dict::new();
+        images.insert("Scan", Object::Reference(image));
+        let mut resources = page.resources.clone();
+        resources.insert("XObject", Object::Dict(images));
+        let mut dict = page.dict.clone();
+        dict.insert("Resources", Object::Dict(resources));
+        dict.remove(b"Annots");
+        if index < 3 {
+            dict.insert("Rotate", Object::Integer(90 * (index as i64 + 1)));
+        }
+        update.set(page.obj_ref.unwrap(), Object::Dict(dict));
+    }
+    update.to_bytes().unwrap()
+}
+
 #[test]
-#[ignore = "set ATELIER_QA_OPEN_PDF to benchmark a local PDF"]
-fn measure_time_to_first_page() {
-    let path = PathBuf::from(std::env::var_os("ATELIER_QA_OPEN_PDF").unwrap());
+#[ignore = "run explicitly to measure the viewer pipeline, optionally with pinned OCR models"]
+fn measure_scan_pipeline() {
+    let scratch = super::security_provider::Scratch::new().unwrap();
+    let supplied = std::env::var_os("ATELIER_QA_OPEN_PDF").map(PathBuf::from);
+    let path = supplied.clone().unwrap_or_else(|| {
+        let path = scratch.0.join("Rotated scans.pdf");
+        std::fs::write(&path, benchmark_scan(20)).unwrap();
+        path
+    });
+    let models = std::env::var_os("ATELIER_QA_OCR_MODELS").map(PathBuf::from);
+    if let Some(models) = &models {
+        assert!(
+            atelier_ocr::models::installed(models),
+            "missing pinned OCR models"
+        );
+    }
     let ctx = egui::Context::default();
     let mut viewer = Viewer::initialize(
         &eframe::CreationContext::_new_kittest(ctx.clone()),
         Settings {
             check_updates: false,
+            ocr: false,
+            orient_on_open: true,
+            ocr_workers: std::env::var("ATELIER_QA_OCR_WORKERS")
+                .ok()
+                .map_or(0, |value| value.parse().expect("OCR worker count")),
             ..Default::default()
         },
     );
+    viewer.benchmark_ocr_models = models.clone();
     let start = Instant::now();
     viewer.open_path(&path);
-    let mut installed = None;
-    wait_for(|| {
+    let mut loaded = None;
+    let mut first = None;
+    let mut sharp = std::array::from_fn::<_, 3, _>(|_| HashMap::new());
+    let mut scan_started = None;
+    let mut ocr_first = None;
+    let mut last_ocr = None;
+    let mut read = 0;
+    let deadline = start + Duration::from_secs(120);
+    let (finalized, orientation, finished) = loop {
         let mut frame = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0))),
@@ -77,94 +160,108 @@ fn measure_time_to_first_page() {
             |ui| viewer.window_ui(ui, None),
         );
         frame.textures_delta.clear();
-        if let Some(open) = viewer.open.as_ref() {
-            installed.get_or_insert_with(|| start.elapsed());
-            open.tiles.bytes() > 0
-        } else {
-            false
-        }
-    });
-    eprintln!(
-        "Document ready: {:?}. First page tile drawn: {:?}. Cross-reference repaired: {}.",
-        installed.unwrap(),
-        start.elapsed(),
-        viewer.open.as_ref().unwrap().doc.was_repaired()
-    );
-    if std::env::var_os("ATELIER_QA_OCR").is_some() {
-        let mut first = None;
-        let mut first_start = None;
-        let mut drawn = std::array::from_fn::<_, 3, _>(|_| HashMap::new());
-        let mut sharp = std::array::from_fn::<_, 3, _>(|_| HashMap::new());
-        let limit = start + Duration::from_secs(100);
-        loop {
-            let mut frame = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0))),
-                    ..Default::default()
-                },
-                |ui| viewer.window_ui(ui, None),
-            );
-            frame.textures_delta.clear();
-            let open = viewer.open.as_ref().unwrap();
-            for (page, times) in drawn.iter_mut().enumerate().take(open.layout.page_count()) {
-                if open.tiles.page_tiles(page).next().is_some() {
-                    times
-                        .entry(open.session.rotation(page))
-                        .or_insert_with(|| start.elapsed());
-                }
+        let elapsed = start.elapsed();
+        if let Some(open) = &viewer.open {
+            loaded.get_or_insert(elapsed);
+            if open.tiles.page_tiles(0).next().is_some() {
+                first.get_or_insert(elapsed);
+            }
+            if open.automatic_read_at.is_none() {
+                scan_started.get_or_insert(elapsed);
+            }
+            let scale = super::scale_key(open.layout.zoom(), f64::from(ctx.pixels_per_point()));
+            for (page, times) in sharp.iter_mut().enumerate().take(open.layout.page_count()) {
                 if let Some(rect) = open.layout.page_rect(page) {
-                    let scale =
-                        super::scale_key(open.layout.zoom(), f64::from(ctx.pixels_per_point()));
-                    let expected = atelier_view::tiles_at_scale(&open.layout, rect, scale);
-                    if expected
-                        .iter()
+                    let expected: Vec<_> = atelier_view::tiles_at_scale(&open.layout, rect, scale)
+                        .into_iter()
                         .filter(|(key, _)| key.page == page)
-                        .all(|(key, _)| open.tiles.contains(key))
+                        .collect();
+                    if !expected.is_empty()
+                        && expected.iter().all(|(key, _)| open.tiles.contains(key))
                     {
-                        sharp[page]
-                            .entry(open.session.rotation(page))
-                            .or_insert_with(|| start.elapsed());
+                        times.entry(open.session.rotation(page)).or_insert(elapsed);
                     }
                 }
             }
-            if let Some(run) = &open.orienting {
-                first_start.get_or_insert_with(|| start.elapsed());
-                if run.done.load(std::sync::atomic::Ordering::Relaxed) >= 3 && first.is_none() {
-                    first = Some(start.elapsed());
-                    eprintln!(
-                        "First three orientation results: {:?}; {:?}.",
-                        first.unwrap(),
-                        (0..3)
-                            .map(|p| (
-                                open.session.rotation(p),
-                                open.ocr_text(p).map_or(0, |t| t.glyphs.len())
-                            ))
-                            .collect::<Vec<_>>()
-                    );
+            if models.is_some() {
+                let recognized = open.ocr_texts.lock().unwrap();
+                let available = recognized
+                    .keys()
+                    .filter(|page| open.text.contains_key(page))
+                    .count();
+                if available > read {
+                    read = available;
+                    ocr_first.get_or_insert(elapsed);
+                    last_ocr = Some(elapsed);
                 }
-            } else if first_start.is_some() {
-                eprintln!(
-                    "Completed {} pages at {:?}.",
-                    open.layout.page_count(),
-                    start.elapsed()
-                );
-                let times = drawn
-                    .iter()
-                    .enumerate()
-                    .map(|(page, times)| times.get(&open.session.rotation(page)).copied())
-                    .collect::<Vec<_>>();
-                eprintln!("First correct render for pages 1–3: {times:?}.");
-                let times = sharp
-                    .iter()
-                    .enumerate()
-                    .map(|(page, times)| times.get(&open.session.rotation(page)).copied())
-                    .collect::<Vec<_>>();
-                eprintln!("All sharp tiles for pages 1–3: {times:?}.");
-                break;
             }
-            assert!(Instant::now() < limit);
-            std::thread::sleep(Duration::from_millis(8));
+            if scan_started.is_some() && open.orienting.is_none() {
+                let rotations: Vec<_> = (0..open.layout.page_count().min(3))
+                    .map(|page| open.session.rotation(page))
+                    .collect();
+                if first.is_some()
+                    && rotations
+                        .iter()
+                        .enumerate()
+                        .all(|(page, rotation)| sharp[page].contains_key(rotation))
+                {
+                    let orientation = open.benchmark_orientation[..rotations.len()]
+                        .iter()
+                        .map(|result| result.unwrap().duration_since(start))
+                        .collect::<Vec<_>>();
+                    break (rotations, orientation, elapsed);
+                }
+            }
         }
+        assert!(
+            Instant::now() < deadline,
+            "scan pipeline stalled, first={first:?}, sharp={sharp:?}, OCR pages={read}, error={:?}",
+            viewer.error
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let first = first.unwrap();
+    let rendered: Vec<_> = finalized
+        .iter()
+        .enumerate()
+        .map(|(page, rotation)| sharp[page][rotation])
+        .collect();
+    let first_three = *rendered.iter().chain(&orientation).max().unwrap();
+    println!("Document ready: {:?}", loaded.unwrap());
+    println!("First visible page tile: {first:?} (target 1 s)");
+    println!("First sharp render at each final orientation: {rendered:?}, rotations {finalized:?}");
+    println!(
+        "First orientation results: {orientation:?}; all orientation work complete by {finished:?}"
+    );
+    println!("First three rendered and oriented: {first_three:?} (target 3 s)");
+    if supplied.is_none() {
+        assert_eq!(finalized, vec![0; 3], "synthetic scans should be upright");
+    }
+    let strict = std::env::var_os("ATELIER_QA_STRICT").is_some();
+    if models.is_some() {
+        let last = last_ocr.expect("no OCR text delivered");
+        let first_ocr = ocr_first.unwrap();
+        let work = (last - scan_started.unwrap()).as_secs_f64();
+        let rate = read as f64 / work.max(0.001);
+        println!(
+            "First searchable scan: {first_ocr:?}; last: {last:?}; {read} pages, {rate:.2} pages/s (target 1 page/s)"
+        );
+        if supplied.is_none() {
+            assert_eq!(read, 20, "every synthetic scan must become searchable");
+        }
+        if strict {
+            assert!(rate >= 1.0, "OCR rate was {rate:.2} pages/s");
+        }
+    }
+    if strict {
+        assert!(
+            first <= Duration::from_secs(1),
+            "first visible page took {first:?}"
+        );
+        assert!(
+            first_three <= Duration::from_secs(3),
+            "first three rendered and oriented took {first_three:?}"
+        );
     }
 }
 
@@ -511,129 +608,378 @@ fn subsequent_changes_group_forms_and_annotations_and_show_unknown_objects() {
     assert!(summary.unclassified_objects > 0);
 }
 
+pub(super) fn toolbar_control_bounds(output: &egui::FullOutput) -> HashMap<String, Rect> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let label = match node.role() {
+                egui::Role::TextInput
+                    if !matches!(node.label(), Some("Document editor" | "Table cell editor")) =>
+                {
+                    "Zoom field"
+                }
+                egui::Role::SpinButton => "Stroke width",
+                egui::Role::ComboBox | egui::Role::Label => node.value()?,
+                _ => node.label()?,
+            };
+            let rect = node.bounds()?;
+            Some((
+                label.to_owned(),
+                Rect::from_min_max(
+                    egui::pos2(rect.x0 as f32, rect.y0 as f32),
+                    egui::pos2(rect.x1 as f32, rect.y1 as f32),
+                ),
+            ))
+        })
+        .collect()
+}
+
+pub(super) fn toolbar_click(pos: Pos2) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
 #[test]
-fn toolbar_and_tab_strip_leave_document_space_in_narrow_scaled_windows() {
-    for (width, scale) in [(360.0, 1.0), (320.0, 1.5), (280.0, 2.0)] {
-        let ctx = egui::Context::default();
-        let creation = eframe::CreationContext::_new_kittest(ctx.clone());
-        let mut viewer = Viewer::initialize(&creation, Settings::default());
-        viewer.settings.ocr = false;
-        viewer.settings.orient_on_open = false;
-        viewer
-            .settings
-            .toolbar_display
-            .fill(crate::settings::ButtonDisplay::IconAndText);
-        for title in ["First document.pdf", "Second document with a long name.pdf"] {
-            viewer.open_bytes(fixture(1), title.into(), None);
-        }
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 460.0));
-        let mut input = egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
+fn annotation_and_redaction_controls_fit_at_narrow_widths() {
+    let mut viewer = viewer();
+    let ctx = viewer.ctx.clone();
+    ctx.enable_accesskit();
+    controls::style(&ctx);
+    viewer.open_bytes(fixture(1), "Editing.pdf".into(), None);
+    viewer
+        .annotate
+        .use_signature(vec![vec![Point::new(0.0, 0.0), Point::new(1.0, 0.4)]]);
+
+    let inks = ["Blue ink", "Black ink", "Red ink", "Green ink"];
+    for (width, scale) in [(800.0, 2.0), (420.0, 1.25), (320.0, 1.5), (280.0, 2.0)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 500.0));
+        let draw = |viewer: &mut Viewer, events| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            let mut available = 0.0;
+            let mut output = ctx.run_ui(input, |ui| {
+                viewer.redaction_bar(ui);
+                viewer.tool_bar(ui);
+                available = ui.available_height();
+            });
+            output.textures_delta.clear();
+            assert!(available >= 320.0, "document area {available} at {width}pt");
+            toolbar_control_bounds(&output)
         };
-        input
-            .viewports
-            .get_mut(&egui::ViewportId::ROOT)
-            .unwrap()
-            .native_pixels_per_point = Some(scale);
-        let mut output = ctx.run_ui(input, |ui| {
-            egui::Panel::top("toolbar").show(ui, |ui| viewer.toolbar(ui));
-            viewer.tab_bar(ui);
-            assert!(ui.available_height() >= 200.0);
-            assert!((ui.ctx().pixels_per_point() - scale).abs() < f32::EPSILON);
-        });
-        output.textures_delta.clear();
-        assert!(!output.shapes.is_empty());
+        let assert_fit = |bounds: &HashMap<String, Rect>, labels: &[&str]| {
+            for (i, label) in labels.iter().enumerate() {
+                let rect = *bounds
+                    .get(*label)
+                    .unwrap_or_else(|| panic!("missing {label} at {width}pt"));
+                assert!(
+                    screen.expand(0.5).contains_rect(rect),
+                    "{label} {rect:?} at {width}pt"
+                );
+                for other in &labels[..i] {
+                    let overlap = rect.intersect(bounds[*other]);
+                    assert!(
+                        overlap.width() <= 0.5 || overlap.height() <= 0.5,
+                        "{label} overlaps {other} at {width}pt"
+                    );
+                }
+            }
+        };
+
+        viewer.set_tool(annotate::Tool::Note);
+        let note = draw(&mut viewer, vec![]);
+        assert_fit(&note, &["Comment: click where it goes.", "Done"]);
+        draw(&mut viewer, toolbar_click(note["Done"].center()));
+        assert_eq!(viewer.annotate.tool, annotate::Tool::Select);
+
+        viewer.set_tool(annotate::Tool::Sign);
+        let signature = draw(&mut viewer, vec![]);
+        let mut labels = vec![
+            "Sign: click where your signature goes.",
+            "Draw a new signature…",
+            "Done",
+        ];
+        labels.extend(inks);
+        assert_fit(&signature, &labels);
+
+        viewer.set_tool(annotate::Tool::Draw);
+        let drawing = draw(&mut viewer, vec![]);
+        let mut labels = vec![
+            "Draw",
+            "Erase strokes",
+            "Erase last stroke",
+            "Clear drawing",
+            "Stroke width",
+            "Done",
+        ];
+        labels.extend(inks);
+        assert_fit(&drawing, &labels);
+        for ink in inks {
+            assert!((drawing[ink].center().y - drawing[inks[0]].center().y).abs() <= 0.5);
+        }
+
+        viewer.open_redaction();
+        assert_eq!(viewer.annotate.tool, annotate::Tool::Select);
+        viewer.run_command(crate::commands::Command::Draw);
+        assert_eq!(viewer.annotate.tool, annotate::Tool::Select);
+        let redact = draw(&mut viewer, vec![]);
+        let redaction = [
+            "Redaction",
+            "Area",
+            "Text",
+            "Image",
+            "Table cells",
+            "Find text…",
+            "No selections",
+            "Undo mark",
+            "Preserve text and vectors",
+            "Export copy…",
+            "Exit redaction",
+        ];
+        assert_fit(&redact, &redaction);
+        draw(
+            &mut viewer,
+            toolbar_click(redact["Preserve text and vectors"].center()),
+        );
+        let modes = draw(&mut viewer, vec![]);
+        assert_fit(&modes, &["Export page images"]);
+        draw(
+            &mut viewer,
+            toolbar_click(modes["Export page images"].center()),
+        );
+        let raster = draw(&mut viewer, vec![]);
+        let mut redaction = redaction;
+        *redaction
+            .iter_mut()
+            .find(|label| **label == "Preserve text and vectors")
+            .unwrap() = "Export page images";
+        assert_fit(&raster, &redaction);
+        draw(
+            &mut viewer,
+            toolbar_click(raster["Exit redaction"].center()),
+        );
+        assert!(viewer.redaction.is_none());
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
-fn menu_layouts_keep_the_expected_controls_in_each_row() {
-    use crate::settings::MenuDisplay;
+fn toolbar_controls_fit_without_overlap_in_narrow_scaled_windows() {
+    use crate::chrome::ToolbarChrome;
+    let mut viewer = viewer();
+    let ctx = viewer.ctx.clone();
+    ctx.enable_accesskit();
+    for title in ["First.pdf", "Second.pdf"] {
+        viewer.open_bytes(fixture(1), title.into(), None);
+    }
+    let sidebar_controls = [
+        "Open",
+        "Open options",
+        "Save",
+        "Save options",
+        "Views",
+        "Edit",
+        "Go",
+        "Tools",
+        "Find",
+        "Pages",
+        "Inspector",
+        "Comments",
+        "Organize",
+        "Draw",
+        "Fit width",
+        "Side by side",
+        "Zoom in",
+        "Zoom out",
+        "Zoom field",
+        "Atelier",
+        "Help",
+    ];
+    for expanded in [false, true] {
+        viewer.settings.tool_labels = expanded;
+        for chrome in [
+            ToolbarChrome::Windows,
+            ToolbarChrome::Mac {
+                traffic_light_width: 78.0,
+            },
+            ToolbarChrome::Native,
+        ] {
+            for (width, scale) in [
+                (1100.0, 1.0),
+                (800.0, 1.0),
+                (450.0, 1.25),
+                (320.0, 1.5),
+                (280.0, 2.0),
+            ] {
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 1000.0));
+                let mut input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                let mut tabs = egui::Rangef::new(0.0, 0.0);
+                let mut sidebar_edge = 0.0;
+                let mut output = ctx.run_ui(input, |ui| {
+                    tabs = viewer.tab_bar_with_chrome(ui, chrome);
+                    viewer.tools_sidebar(ui);
+                    sidebar_edge = ui.available_rect_before_wrap().left();
+                });
+                output.textures_delta.clear();
+                let bounds = toolbar_control_bounds(&output);
+                let label = if expanded {
+                    "Collapse tools sidebar"
+                } else {
+                    "Expand tools sidebar"
+                };
+                let mut expected = sidebar_controls.to_vec();
+                expected.extend([label, "New tab"]);
+                if width >= 800.0 {
+                    assert!(bounds[label].right() <= bounds["First.pdf"].left());
+                    assert!(bounds["Second.pdf"].right() <= bounds["New tab"].left());
+                }
+                if matches!(chrome, ToolbarChrome::Windows) {
+                    expected.extend(["Minimize window", "Maximize window", "Close window"]);
+                    assert!(bounds["Close window"].top() <= tabs.min + 8.0);
+                }
+                if let ToolbarChrome::Mac {
+                    traffic_light_width,
+                } = chrome
+                {
+                    assert!(bounds[label].left() >= traffic_light_width);
+                }
+                for name in sidebar_controls {
+                    let rect = bounds[name];
+                    assert!(
+                        rect.top() >= tabs.max && rect.right() <= sidebar_edge + 1.0,
+                        "{name} escaped the sidebar at {width}: {rect:?}"
+                    );
+                }
+                for (index, name) in expected.iter().enumerate() {
+                    let rect = bounds[*name];
+                    assert!(
+                        screen.expand(0.5).contains_rect(rect),
+                        "{name} outside {screen:?}: {rect:?}"
+                    );
+                    for other in &expected[..index] {
+                        let overlap = rect.intersect(bounds[*other]);
+                        assert!(
+                            overlap.width() <= 0.5 || overlap.height() <= 0.5,
+                            "{name} overlaps {other} at {width}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
 
-    fn draw(viewer: &mut Viewer, events: Vec<Event>) -> HashMap<String, Pos2> {
+#[test]
+fn window_buttons_send_commands_after_toolbar_reflow() {
+    use crate::chrome::ToolbarChrome;
+
+    let mut viewer = viewer();
+    let ctx = viewer.ctx.clone();
+    ctx.enable_accesskit();
+    controls::style(&ctx);
+    for width in [800.0, 320.0] {
+        for (label, maximized, command) in [
+            ("Minimize window", false, ViewportCommand::Minimized(true)),
+            ("Maximize window", false, ViewportCommand::Maximized(true)),
+            ("Restore window", true, ViewportCommand::Maximized(false)),
+            ("Close window", false, ViewportCommand::Close),
+        ] {
+            let mut draw = |events| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 460.0))),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .maximized = Some(maximized);
+                let mut output = ctx.run_ui(input, |ui| {
+                    viewer.tab_bar_with_chrome(ui, ToolbarChrome::Windows);
+                });
+                output.textures_delta.clear();
+                output
+            };
+            let bounds = toolbar_control_bounds(&draw(Vec::new()));
+            let output = draw(toolbar_click(bounds[label].center()));
+            assert!(
+                output.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .contains(&command),
+                "{label} at {width}pt"
+            );
+        }
+    }
+}
+
+#[test]
+fn sidebar_menus_open_from_their_own_controls() {
+    fn draw(viewer: &mut Viewer, events: Vec<Event>) -> HashMap<String, Rect> {
         let ctx = viewer.ctx.clone();
         let mut output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(850.0, 600.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(850.0, 760.0))),
                 events,
                 ..Default::default()
             },
-            |ui| viewer.toolbar(ui),
+            |ui| viewer.tools_sidebar(ui),
         );
         output.textures_delta.clear();
-        output
-            .platform_output
-            .accesskit_update
-            .unwrap()
-            .nodes
-            .into_iter()
-            .filter_map(|(_, node)| {
-                let label = node.label()?.to_owned();
-                let rect = node.bounds()?;
-                Some((
-                    label,
-                    egui::pos2(
-                        ((rect.x0 + rect.x1) / 2.0) as f32,
-                        ((rect.y0 + rect.y1) / 2.0) as f32,
-                    ),
-                ))
-            })
-            .collect()
+        toolbar_control_bounds(&output)
     }
-
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let mut viewer = Viewer::initialize(
-        &eframe::CreationContext::_new_kittest(ctx),
-        Settings {
-            check_updates: false,
-            ..Default::default()
-        },
-    );
-    let initial = draw(&mut viewer, Vec::new());
-    assert!(initial.contains_key("Menu") && initial.contains_key("Open"));
-    assert!(!initial.contains_key("File"));
-    viewer.settings.menu_display = MenuDisplay::Expandable;
-    let closed = draw(&mut viewer, Vec::new());
-    let click = |pos| {
-        vec![
-            Event::PointerMoved(pos),
-            Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: Modifiers::NONE,
-            },
-            Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: Modifiers::NONE,
-            },
-        ]
-    };
-    draw(&mut viewer, click(closed["Expand menu"]));
-    let expanded = draw(&mut viewer, Vec::new());
-    assert!(expanded.contains_key("File"));
-    assert!(!expanded.contains_key("Open"));
-    if crate::chrome::custom_windows() {
-        assert!((expanded["Close window"].y - expanded["File"].y).abs() < 2.0);
+    for (button, entry) in [
+        ("Open options", "Open Recent"),
+        ("Save options", "Save As…"),
+        ("Views", "Highlight Form Fields"),
+        ("Tools", "Secure Redaction…"),
+        ("Atelier", "About Atelier"),
+        ("Help", "Release Notes"),
+    ] {
+        let mut viewer = viewer();
+        viewer.ctx.enable_accesskit();
+        viewer.open_bytes(fixture(1), "First.pdf".into(), None);
+        let initial = draw(&mut viewer, Vec::new());
+        let mut open = draw(&mut viewer, toolbar_click(initial[button].center()));
+        open.extend(draw(&mut viewer, Vec::new()));
+        assert!(
+            open.keys().any(|label| label.starts_with(entry)),
+            "missing {entry} in {button}: {:?}",
+            open.keys()
+        );
     }
-    draw(&mut viewer, click(expanded["Collapse menu"]));
-    let collapsed = draw(&mut viewer, Vec::new());
-    assert!(collapsed.contains_key("Open") && !collapsed.contains_key("File"));
-
-    viewer.settings.menu_display = MenuDisplay::TopBar;
-    let top = draw(&mut viewer, Vec::new());
-    assert!(top["File"].y < top["Open"].y);
-    if crate::chrome::custom_windows() {
-        assert!((top["Close window"].y - top["File"].y).abs() < 2.0);
-    }
-    draw(&mut viewer, click(top["File"]));
-    let file_menu = draw(&mut viewer, Vec::new());
-    assert!(file_menu.contains_key("Open Recent"));
 }
 
 #[cfg(windows)]

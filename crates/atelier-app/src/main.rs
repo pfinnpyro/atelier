@@ -30,6 +30,10 @@ use std::sync::Arc;
 /// The argument that starts Atelier as the helper that runs form scripts.
 pub const SCRIPT_HELPER: &str = "--form-script";
 
+/// The argument Explorer's "Convert to PDF" passes, before the Word files
+/// or folders picked: they are converted without opening a window.
+pub const CONVERT_TO_PDF: &str = "--convert-to-pdf";
+
 /// The files Atelier was started with. Old macOS versions pass a process
 /// serial number to apps that Finder starts; it is not a file.
 fn launch_paths(args: impl IntoIterator<Item = std::ffi::OsString>) -> Vec<PathBuf> {
@@ -45,6 +49,13 @@ fn main() -> eframe::Result {
         .is_some_and(|a| a == SCRIPT_HELPER)
     {
         script_helper();
+        return Ok(());
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == CONVERT_TO_PDF)
+    {
+        convert_from_shell(std::env::args_os().skip(2).map(PathBuf::from).collect());
         return Ok(());
     }
     let paths = launch_paths(std::env::args_os().skip(1));
@@ -90,6 +101,87 @@ fn script_helper() {
     let mut out = std::io::stdout();
     let _ = out.write_all(&atelier_script::encode_outcome(&outcome));
     let _ = out.flush();
+}
+
+/// Converts what Explorer's "Convert to PDF" was used on. Explorer starts
+/// one of these for each file picked, so a file that converts says
+/// nothing (its PDF appears beside it); problems, and a finished folder,
+/// are told in a message box.
+fn convert_from_shell(inputs: Vec<PathBuf>) {
+    use atelier_convert::plan;
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+    let tell = |level, text: &str| {
+        MessageDialog::new()
+            .set_level(level)
+            .set_title("Atelier: Convert to PDF")
+            .set_description(text)
+            .set_buttons(MessageButtons::Ok)
+            .show();
+    };
+    let folder = inputs.iter().any(|p| p.is_dir());
+    let jobs = match plan(&inputs, None, false) {
+        Ok(jobs) if jobs.is_empty() => {
+            return tell(
+                MessageLevel::Info,
+                "There are no Word documents in that folder.",
+            );
+        }
+        Ok(jobs) => jobs,
+        Err(e) => return tell(MessageLevel::Error, &e),
+    };
+    let mut converted = 0;
+    let mut problems = Vec::new();
+    let mut notes = Vec::new();
+    for job in &jobs {
+        let name = job.input.file_name().unwrap_or_default().to_string_lossy();
+        let exists = job.output.exists();
+        if exists {
+            let pdf = job.output.file_name().unwrap_or_default().to_string_lossy();
+            let answer = MessageDialog::new()
+                .set_level(MessageLevel::Warning)
+                .set_title("Atelier: Convert to PDF")
+                .set_description(format!(
+                    "{pdf} already exists. Replace it with a new PDF of {name}?"
+                ))
+                .set_buttons(MessageButtons::YesNo)
+                .show();
+            if answer != MessageDialogResult::Yes {
+                continue;
+            }
+        }
+        match atelier_convert::convert(&job.input, &job.output, exists) {
+            Ok(warnings) => {
+                converted += 1;
+                notes.extend(warnings.into_iter().map(|w| format!("{name}: {w}")));
+            }
+            Err(e) => problems.push(format!("{name}: {e}")),
+        }
+    }
+    if !problems.is_empty() {
+        let mut text = format!(
+            "{} of {} files could not be converted.\n",
+            problems.len(),
+            jobs.len()
+        );
+        text.push_str(&problems.join("\n"));
+        tell(MessageLevel::Error, &text);
+    } else if !notes.is_empty() {
+        let more = notes.len().saturating_sub(12);
+        notes.truncate(12);
+        let mut text = format!(
+            "Converted, with differences to check:\n{}",
+            notes.join("\n")
+        );
+        if more > 0 {
+            text.push_str(&format!("\nand {more} more."));
+        }
+        tell(MessageLevel::Warning, &text);
+    } else if folder {
+        tell(
+            MessageLevel::Info,
+            &format!("Converted {converted} of {} Word files to PDF.", jobs.len()),
+        );
+    }
 }
 
 fn load_icon() -> eframe::egui::IconData {

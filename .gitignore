@@ -7,3 +7,6 @@ __pycache__/
 
 /dist/
 /.mcp.json
+
+# Local converter test documents; never committed.
+/testing-files/
