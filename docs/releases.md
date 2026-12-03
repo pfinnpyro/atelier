@@ -1,5 +1,10 @@
 # Releases and GitHub updates
 
+## Preview release 1.3.0-beta.3
+
+This preview expands two-sided printing and adds multi-page sheet previews.
+See the [1.3.0 beta 3 notes](release-notes-1.3.0-beta.3.md).
+
 ## Preview release 1.3.0-beta.2
 
 The preview tagged `v1.3.0-beta.2` adds Atelier's own Word to PDF conversion.
