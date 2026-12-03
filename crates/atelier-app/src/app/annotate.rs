@@ -402,7 +402,7 @@ impl Viewer {
             )
             .clicked()
         {
-            self.open_security(true);
+            self.open_signing();
         }
         let exists = self.annotate.signature.is_some();
         ui.horizontal(|ui| {
@@ -1241,7 +1241,7 @@ impl Viewer {
             self.keys("Mod+Z")
         ));
         if self.settings.certify_ink {
-            self.open_security(true);
+            self.open_signing();
         }
     }
 
@@ -1429,7 +1429,7 @@ impl Viewer {
             ui.close();
         }
         if ui.button("Back ink with a certificate…").clicked() {
-            self.open_security(true);
+            self.open_signing();
             ui.close();
         }
         ui.separator();
@@ -1527,7 +1527,7 @@ impl Viewer {
         egui::Panel::right("review-comments")
             .resizable(true)
             .default_size(340.0)
-            .min_size(260.0)
+            .size_range(super::controls::sidebar_width(ui, 150.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading("Comments");

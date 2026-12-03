@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use crate::fonts::Fonts;
 use crate::image::{self, Picture};
+use crate::metafile::{self, Seg, Shape};
 use crate::model::*;
 
 /// More pages than this is a damaged or hostile file.
@@ -112,10 +113,49 @@ pub struct Page {
     pub ops: Vec<Op>,
 }
 
+/// A picture for the PDF: a bitmap, or a drawing made from an EMF or WMF.
+pub enum Graphic {
+    Raster(Picture),
+    Vector(Vector),
+}
+
+/// A drawing in its own points, from the top left, downwards.
+pub struct Vector {
+    pub width: f64,
+    pub height: f64,
+    pub ops: Vec<VectorOp>,
+}
+
+pub enum VectorOp {
+    Path {
+        segs: Vec<Seg>,
+        fill: Option<Rgb>,
+        even_odd: bool,
+        stroke: Option<(Rgb, f64)>,
+    },
+    Text {
+        x: f64,
+        y: f64,
+        /// Degrees, counterclockwise.
+        angle: f64,
+        face: usize,
+        size: f64,
+        color: Rgb,
+        glyphs: Vec<(u32, f64)>,
+    },
+    Image {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        id: usize,
+    },
+}
+
 pub struct Output {
     pub pages: Vec<Page>,
     pub fonts: Fonts,
-    pub images: Vec<Picture>,
+    pub images: Vec<Graphic>,
     pub warnings: Vec<String>,
 }
 
@@ -141,10 +181,12 @@ enum Item {
 struct Layout<'a> {
     doc: &'a Doc,
     fonts: Fonts,
-    images: Vec<Picture>,
+    images: Vec<Graphic>,
     seen: HashMap<*const u8, Option<usize>>,
     /// The bytes the decoded pictures take so far.
     picture_bytes: usize,
+    /// The last picture was left out for being past that limit.
+    too_big: bool,
     warnings: Vec<String>,
     page: usize,
     total: usize,
@@ -200,26 +242,12 @@ impl Layout<'_> {
         if let Some(hit) = self.seen.get(&key) {
             return *hit;
         }
-        if self.picture_bytes.saturating_add(image::read_size(data)) > MAX_PICTURE_BYTES {
-            self.warn("Some pictures were left out: together they are too large.");
-            self.seen.insert(key, None);
-            return None;
-        }
-        let read = image::read(data);
-        let size = read
-            .as_ref()
-            .map_or(0, |p| p.data.len() + p.alpha.as_ref().map_or(0, Vec::len));
-        if read.is_some() && self.picture_bytes.saturating_add(size) > MAX_PICTURE_BYTES {
-            self.warn("Some pictures were left out: together they are too large.");
-            self.seen.insert(key, None);
-            return None;
-        }
-        self.picture_bytes += size;
-        let made = read.map(|p| {
-            self.images.push(p);
-            self.images.len() - 1
-        });
-        if made.is_none() {
+        let made = if metafile::is_metafile(data) {
+            self.vector(data)
+        } else {
+            self.raster(data)
+        };
+        if made.is_none() && !self.too_big {
             let kind = match data.get(..4) {
                 Some([1, 0, 0, 0]) => "EMF",
                 Some([0xd7, 0xcd, 0xc6, 0x9a] | [1 | 2, 0, 9, 0]) => "WMF",
@@ -230,8 +258,178 @@ impl Layout<'_> {
                 "A picture ({kind}) could not be drawn; its space is empty."
             ));
         }
+        self.too_big = false;
         self.seen.insert(key, made);
         made
+    }
+
+    /// A bitmap decoded for the PDF, within what all of them may take.
+    fn raster(&mut self, data: &[u8]) -> Option<usize> {
+        if self.picture_bytes.saturating_add(image::read_size(data)) > MAX_PICTURE_BYTES {
+            self.warn("Some pictures were left out: together they are too large.");
+            self.too_big = true;
+            return None;
+        }
+        let read = image::read(data)?;
+        let size = read.data.len() + read.alpha.as_ref().map_or(0, Vec::len);
+        if self.picture_bytes.saturating_add(size) > MAX_PICTURE_BYTES {
+            self.warn("Some pictures were left out: together they are too large.");
+            self.too_big = true;
+            return None;
+        }
+        self.picture_bytes += size;
+        self.images.push(Graphic::Raster(read));
+        Some(self.images.len() - 1)
+    }
+
+    /// An EMF or WMF picture as a drawing, its text set in the fonts here.
+    fn vector(&mut self, data: &[u8]) -> Option<usize> {
+        let drawing = metafile::read(data)?;
+        if drawing.incomplete {
+            self.warn("Parts of an EMF or WMF picture could not be drawn and were left out.");
+        }
+        let mut ops = Vec::new();
+        for shape in drawing.shapes {
+            match shape {
+                Shape::Path {
+                    segs,
+                    fill,
+                    even_odd,
+                    stroke,
+                } => ops.push(VectorOp::Path {
+                    segs,
+                    fill,
+                    even_odd,
+                    stroke,
+                }),
+                Shape::Bitmap { at, size, data } => {
+                    if let Some(id) = self.raster(&data) {
+                        ops.push(VectorOp::Image {
+                            x: at.0,
+                            y: at.1,
+                            w: size.0,
+                            h: size.1,
+                            id,
+                        });
+                    }
+                    self.too_big = false;
+                }
+                Shape::Text(t) => {
+                    // A font that cannot be had leaves the words out, not
+                    // the picture.
+                    let _ = self.vector_text(t, &mut ops);
+                }
+            }
+        }
+        self.images.push(Graphic::Vector(Vector {
+            width: drawing.width,
+            height: drawing.height,
+            ops,
+        }));
+        Some(self.images.len() - 1)
+    }
+
+    fn vector_text(&mut self, t: metafile::Text, ops: &mut Vec<VectorOp>) -> Result<(), String> {
+        let first = self.fonts.face(&t.family, t.bold, t.italic)?;
+        let (ascent, descent) = {
+            let f = &self.fonts.faces[first];
+            (f.ascent, f.descent)
+        };
+        let size = if t.cell && ascent + descent > 0.0 {
+            t.size / (ascent + descent)
+        } else {
+            t.size
+        };
+        if !(size.is_finite() && size > 0.0) {
+            return Ok(());
+        }
+        let mut glyphs = Vec::with_capacity(t.text.len());
+        for (i, c) in t.text.iter().enumerate() {
+            if *c < ' ' {
+                continue;
+            }
+            let (face, gid) = self.fonts.glyph(&t.family, t.bold, t.italic, *c)?;
+            let own = self.fonts.faces[face].advance(gid) * size;
+            let adv = t
+                .advances
+                .as_ref()
+                .and_then(|a| a.get(i).copied())
+                .filter(|v| v.is_finite())
+                .unwrap_or(own);
+            glyphs.push((face, gid, adv));
+        }
+        let width: f64 = glyphs.iter().map(|g| g.2).sum();
+        let (sin, cos) = t.angle.to_radians().sin_cos();
+        // Along the line, and down from it, on a page that runs down.
+        let along = (cos, -sin);
+        let down = (sin, cos);
+        let back = match t.across {
+            1 => width / 2.0,
+            2 => width,
+            _ => 0.0,
+        };
+        let drop = match t.down {
+            0 => ascent * size,
+            2 => -descent * size,
+            _ => 0.0,
+        };
+        let start = (
+            t.at.0 - along.0 * back + down.0 * drop,
+            t.at.1 - along.1 * back + down.1 * drop,
+        );
+        let (mut x, mut y) = start;
+        let mut run: Vec<(u32, f64)> = Vec::new();
+        let mut run_face = None;
+        let mut run_at = start;
+        let mut flush = |face: Option<usize>, at: (f64, f64), run: &mut Vec<(u32, f64)>| {
+            if let Some(face) = face.filter(|_| !run.is_empty()) {
+                ops.push(VectorOp::Text {
+                    x: at.0,
+                    y: at.1,
+                    angle: t.angle,
+                    face,
+                    size,
+                    color: t.color,
+                    glyphs: std::mem::take(run),
+                });
+            }
+        };
+        for (face, gid, adv) in glyphs {
+            if run_face != Some(face) {
+                flush(run_face, run_at, &mut run);
+                run_face = Some(face);
+                run_at = (x, y);
+            }
+            run.push((gid, adv));
+            x += along.0 * adv;
+            y += along.1 * adv;
+        }
+        flush(run_face, run_at, &mut run);
+        // Lines under and through, as thin filled bands along the text.
+        let thick = (size / 18.0).max(0.25);
+        let at = |a: f64, d: f64| {
+            (
+                start.0 + along.0 * a + down.0 * d,
+                start.1 + along.1 * a + down.1 * d,
+            )
+        };
+        for (on, offset) in [(t.underline, size * 0.12), (t.strike, -size * 0.3)] {
+            if on {
+                ops.push(VectorOp::Path {
+                    segs: vec![
+                        Seg::Move(at(0.0, offset)),
+                        Seg::Line(at(width, offset)),
+                        Seg::Line(at(width, offset + thick)),
+                        Seg::Line(at(0.0, offset + thick)),
+                        Seg::Close,
+                    ],
+                    fill: Some(t.color),
+                    even_odd: false,
+                    stroke: None,
+                });
+            }
+        }
+        Ok(())
     }
 
     fn glyphs(
@@ -1352,6 +1550,7 @@ fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String
         images: Vec::new(),
         seen: HashMap::new(),
         picture_bytes: 0,
+        too_big: false,
         warnings: Vec::new(),
         page: 1,
         total,

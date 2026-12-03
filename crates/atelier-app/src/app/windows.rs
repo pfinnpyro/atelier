@@ -419,7 +419,9 @@ mod tests {
                 .get_mut(&ViewportId::ROOT)
                 .unwrap()
                 .inner_rect = Some(bounds);
-            let mut output = ctx.run_ui(input, |ui| viewer.tab_bar(ui));
+            let mut output = ctx.run_ui(input, |ui| {
+                viewer.tab_bar(ui);
+            });
             output.textures_delta.clear();
             let strip = viewer.tab_strip.as_ref().unwrap();
             (

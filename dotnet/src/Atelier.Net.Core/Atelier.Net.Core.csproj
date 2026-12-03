@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Atelier</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsAotCompatible>true</IsAotCompatible>
+
+    <PackageId>Atelier.Net.Core</PackageId>
+    <Version>0.4.0</Version>
+    <Authors>pfinnpyro</Authors>
+    <Description>Open PDFs and inspect page geometry with the Atelier native engine.</Description>
+    <PackageTags>pdf;render;rasterizer;native</PackageTags>
+    <RepositoryUrl>https://github.com/pfinnpyro/atelier</RepositoryUrl>
+  </PropertyGroup>
+
+  <!-- Native engine builds, one folder per runtime identifier (native/win-x64/atelier.dll
+       and so on), made by build-native.ps1 or build-native.sh. Every one found goes
+       into the package under runtimes/<rid>/native, where .NET picks the right one. -->
+  <ItemGroup>
+    <AtelierNative Include="$(AtelierNativeRoot)**/atelier.dll;$(AtelierNativeRoot)**/libatelier.so;$(AtelierNativeRoot)**/libatelier.dylib" />
+    <None Include="@(AtelierNative)" Pack="true" PackagePath="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)" Visible="false" />
+    <None Include="$(AtelierNativeRoot)**/atelier.provenance.json" Pack="true"
+          PackagePath="build/provenance/%(RecursiveDir)atelier.provenance.json" Visible="false" />
+    <!-- For tests and local runs: the build for this machine next to the assembly. -->
+    <None Include="$(AtelierNativeRoot)$(AtelierHostRid)/*" Pack="false" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <Target Name="AtelierCheckNative" BeforeTargets="GenerateNuspec" Condition="'@(AtelierNative)' == ''">
+    <Error Text="No native engine found under $(AtelierNativeRoot). Run build-native.ps1 (Windows) or build-native.sh first." />
+  </Target>
+
+</Project>

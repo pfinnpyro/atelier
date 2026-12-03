@@ -32,6 +32,34 @@ pub enum Access {
     Owner,
 }
 
+/// PDF permission flags for readers who open a copy with the user password.
+/// These restrictions are interpreted by the PDF viewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Permissions(i32);
+
+impl Permissions {
+    pub const PRINT: i32 = 1 << 2;
+    pub const MODIFY: i32 = 1 << 3;
+    pub const COPY: i32 = 1 << 4;
+    pub const ANNOTATE: i32 = 1 << 5;
+    pub const FILL_FORMS: i32 = 1 << 8;
+    pub const ACCESSIBILITY: i32 = 1 << 9;
+    pub const ASSEMBLE: i32 = 1 << 10;
+    pub const HIGH_QUALITY_PRINT: i32 = 1 << 11;
+
+    pub const ALL: Self = Self(-4);
+
+    pub fn from_flags(flags: i32) -> Self {
+        // Set the reserved bits required by the standard. Modern readers
+        // always allow accessibility extraction.
+        Self((flags & 0x0f3c) | !0x0f3f | Self::ACCESSIBILITY)
+    }
+
+    pub fn flags(self) -> i32 {
+        self.0
+    }
+}
+
 /// What a successful password check gives: the file key and how strings
 /// and streams are encrypted.
 pub(crate) struct Security {
@@ -196,12 +224,23 @@ impl Security {
     }
 
     /// Creates the revision 6 standard security handler (algorithms 8–10).
-    pub fn create(user: &str, owner: &str, dict_ref: ObjRef) -> Result<(Self, Dict)> {
-        if user.is_empty() || owner.is_empty() || user.len() > 127 || owner.len() > 127 {
+    pub fn create(
+        user: &str,
+        owner: &str,
+        permissions: Permissions,
+        dict_ref: ObjRef,
+    ) -> Result<(Self, Dict)> {
+        if owner.is_empty() || user.len() > 127 || owner.len() > 127 {
             return Err(Error::Unsupported(
-                "use nonempty passwords of at most 127 UTF-8 bytes".into(),
+                "use passwords of at most 127 bytes and a nonempty owner password".into(),
             ));
         }
+        if user == owner && permissions != Permissions::ALL {
+            return Err(Error::Unsupported(
+                "restricted permissions require a separate owner password".into(),
+            ));
+        }
+        let flags = permissions.flags();
         // ASCII avoids silently applying an incomplete SASLprep implementation.
         if !user.bytes().all(|b| (32..=126).contains(&b))
             || !owner.bytes().all(|b| (32..=126).contains(&b))
@@ -219,7 +258,7 @@ impl Security {
             u: vec![],
             oe: vec![],
             ue: vec![],
-            p: -4,
+            p: flags,
             id: vec![],
             encrypt_metadata: true,
             strings: Method::Aes256,
@@ -241,7 +280,7 @@ impl Security {
         let (o, oe) = make_entry(owner.as_bytes(), &u)?;
         let mut perms = [0; 16];
         random(&mut perms)?;
-        perms[..4].copy_from_slice(&(-4i32).to_le_bytes());
+        perms[..4].copy_from_slice(&flags.to_le_bytes());
         perms[4..8].fill(0xff);
         perms[8..12].copy_from_slice(b"Tadb");
         Aes::new(&key)
@@ -249,7 +288,7 @@ impl Security {
             .encrypt_block(&mut perms);
         let mut dict = Dict::new();
         dict.insert("Filter", Object::Name(Name::new("Standard")));
-        for (k, v) in [("V", 5), ("R", 6), ("Length", 256), ("P", -4)] {
+        for (k, v) in [("V", 5), ("R", 6), ("Length", 256), ("P", i64::from(flags))] {
             dict.insert(k, Object::Integer(v));
         }
         for (k, v) in [
@@ -286,7 +325,7 @@ impl Security {
                 encrypt_metadata: true,
                 dict_ref: Some(dict_ref),
                 access: Access::Owner,
-                permissions: -4,
+                permissions: flags,
             },
             dict,
         ))

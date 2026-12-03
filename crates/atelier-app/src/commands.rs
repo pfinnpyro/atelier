@@ -25,7 +25,6 @@ pub enum Command {
     Save,
     SaveAs,
     SaveCopy,
-    Encrypt,
     Protect,
     Sign,
     Print,
@@ -173,7 +172,7 @@ const MARK: &[Entry] = &[
     Item(C::BackInk, "Back Ink with a Certificate…", ""),
 ];
 
-const CONVERT: &[Entry] = &[
+pub(crate) const CONVERT: &[Entry] = &[
     Item(C::ConvertWord, "Word Files…", ""),
     Item(C::ConvertWordFolder, "Folder of Word Files…", ""),
 ];
@@ -202,7 +201,6 @@ pub const MENUS: &[MenuDef] = &[
             Item(C::EditNavigation, "Page Labels and Bookmarks…", ""),
             Item(C::RedactCopy, "Secure Redaction…", ""),
             Separator,
-            Item(C::Encrypt, "Encrypt a Copy…", ""),
             Item(C::Protect, "Protect with OpenPGP…", ""),
             Item(C::Sign, "Sign with Certificate…", ""),
             Separator,

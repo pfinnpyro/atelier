@@ -16,6 +16,68 @@ fn decide(s: &mut Session, doc: &mut Arc<Document>, id: u64, state: State) {
     s.decide_revision(doc, id, state, "Grace").unwrap();
     *doc = s.build().unwrap().doc;
 }
+
+#[test]
+fn metadata_survives_save_and_security_export() {
+    let base = document();
+    assert!(base.info().is_none());
+    let mut session = Session::new(base);
+    session
+        .edit_metadata(
+            [
+                ("Title".into(), Some("Hearing test".into())),
+                ("Subject".into(), Some("Audiogram".into())),
+                ("Custom field".into(), Some("Résultat 日本".into())),
+            ]
+            .into(),
+        )
+        .unwrap();
+    assert!(session.is_dirty());
+    let first = session.build().unwrap().doc;
+    session.saved(first.clone());
+    assert!(!session.is_dirty());
+
+    let secured = first
+        .update()
+        .to_encrypted_bytes("reader", "owner")
+        .unwrap();
+    let secured = Arc::new(Document::open_with_password(secured, b"reader").unwrap());
+    let mut session = Session::new(secured);
+    session
+        .edit_metadata(
+            [
+                ("Title".into(), Some("Updated hearing test".into())),
+                ("Subject".into(), None),
+            ]
+            .into(),
+        )
+        .unwrap();
+    let saved = session.build().unwrap().doc;
+    assert!(saved.is_encrypted());
+    let plain = Document::open(saved.update().to_unencrypted_bytes().unwrap()).unwrap();
+    let info = plain.info().unwrap();
+    let text = |key| {
+        plain
+            .get_key(&info, key)
+            .unwrap()
+            .as_string()
+            .unwrap()
+            .to_text()
+    };
+    assert_eq!(text(b"Title"), "Updated hearing test");
+    assert_eq!(text(b"Custom field"), "Résultat 日本");
+    assert!(info.get(b"Subject").is_none());
+    let metadata = plain
+        .get_key(&plain.catalog().unwrap(), b"Metadata")
+        .unwrap();
+    let Object::Stream(metadata) = metadata else {
+        panic!("missing XMP stream")
+    };
+    let xml = String::from_utf8(plain.decode_stream(&metadata).unwrap().data).unwrap();
+    assert!(xml.contains("Updated hearing test"));
+    assert!(!xml.contains("Audiogram"));
+    assert_eq!(value(&plain), "original");
+}
 #[test]
 fn editing_sessions_group_changes_and_preserve_original_values() {
     let mut doc = document();

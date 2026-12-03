@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use atelier_render::PageText;
-use atelier_syntax::{Dict, Document, ObjRef, Object, Page, Result, Update};
+use atelier_syntax::{Dict, Document, Name, ObjRef, Object, Page, PdfString, Result, Update};
 
 use crate::pages::{self, Copier, PageSlot};
 use crate::{FieldKind, FillWarning, Form, NewAnnot, Value, Widget};
@@ -27,6 +27,7 @@ pub struct Session {
     history: crate::revisions::History,
     edit_serial: u64,
     savepoint: Arc<Document>,
+    metadata: Option<Dict>,
     /// The file's form, followed by the fields added since.
     pub(crate) base_form: Option<Form>,
     /// How many of the form's fields are the file's own.
@@ -90,6 +91,7 @@ impl Session {
             order: own_order(&base),
             navigation: Default::default(),
             savepoint: base.clone(),
+            metadata: None,
             history: crate::revisions::History::load(&base),
             edit_serial: 0,
             own_fields: base_form.as_ref().map_or(0, |f| f.fields.len()),
@@ -728,6 +730,7 @@ impl Session {
     /// Whether there are changes to save.
     pub fn is_dirty(&self) -> bool {
         !self.edits.is_empty()
+            || self.metadata.is_some()
             || self.navigation.changed()
             || self.rotations != self.quiet
             || self.pages_changed()
@@ -741,6 +744,51 @@ impl Session {
             || !self.marks.is_empty()
             || self.document_mark_changed()
             || self.history.dirty
+    }
+
+    /// Updates text entries in the document information dictionary.
+    pub fn edit_metadata(&mut self, changes: BTreeMap<Name, Option<String>>) -> Result<()> {
+        let base = match self.base.trailer().get(b"Info") {
+            Some(entry) => match self.base.resolve(entry)? {
+                Object::Null => Dict::new(),
+                Object::Dict(dict) => dict,
+                _ => {
+                    return Err(atelier_syntax::Error::Structure(
+                        "invalid /Info dictionary".into(),
+                    ));
+                }
+            },
+            None => Dict::new(),
+        };
+        let mut info = self.metadata.clone().unwrap_or_else(|| base.clone());
+        let mut applied = Vec::new();
+        for (key, text) in changes {
+            let before = self.base.get_key(&info, key.as_bytes())?;
+            let old_text = before.as_string().map(PdfString::to_text);
+            if old_text == text {
+                continue;
+            }
+            applied.push((
+                format!("Metadata: {}", key.as_str_lossy()),
+                old_text,
+                text.clone(),
+            ));
+            if let Some(text) = text {
+                info.insert(key, Object::String(PdfString::from_text(&text)));
+            } else {
+                info.remove(key.as_bytes());
+            }
+        }
+        for (label, before, after) in applied {
+            self.touch(
+                label,
+                before.unwrap_or_default(),
+                after.unwrap_or_default(),
+                None,
+            );
+        }
+        self.metadata = (info != base).then_some(info);
+        Ok(())
     }
 
     /// Drops every change.
@@ -761,6 +809,7 @@ impl Session {
         let redraw = form.as_ref().is_some_and(|f| f.need_appearances);
         let reorder = self.pages_changed();
         if self.edits.is_empty()
+            && self.metadata.is_none()
             && self.rotations.is_empty()
             && self.layers.is_empty()
             && self.annots.is_empty()
@@ -912,6 +961,10 @@ impl Session {
                 })
                 .collect();
             crate::text_layer::add_layers(&mut update, &layers)?;
+        }
+        if let Some(info) = &self.metadata {
+            crate::xmp::sync(&mut update, info)?;
+            update.set_info(info.clone());
         }
         // Removed pages must not linger in the file's bytes, so the file is
         // then written out whole without them.
@@ -1078,6 +1131,7 @@ impl Session {
     /// After saving: the saved document becomes the new original.
     pub fn saved(&mut self, doc: Arc<Document>) {
         self.savepoint = doc.clone();
+        self.metadata = None;
         self.history = crate::revisions::History::load(&doc);
         self.edit_serial = 0;
         self.base_form = Form::load(&doc).ok().flatten();

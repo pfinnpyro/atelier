@@ -1,12 +1,11 @@
-//! Running what the menus hold, on every platform: the macOS menu bar
-//! and the menu button elsewhere both come here.
+//! Dispatches commands from the tools sidebar, the macOS menu bar, and shortcuts.
 
 use eframe::egui::{self, Event, Key, Modifiers};
 
 use super::annotate::Tool;
 use super::settings_window::Window;
 use super::{SaveTo, Viewer, ZoomMode};
-use crate::commands::{APP, Command, Entry, MENUS, shortcut_text};
+use crate::commands::{Command, Entry, shortcut_text};
 
 /// The key press an Edit item stands for, which egui's text boxes and the
 /// viewer's own shortcuts already handle.
@@ -188,10 +187,9 @@ impl Viewer {
             Command::Save => self.save(SaveTo::Overwrite),
             Command::SaveAs => self.save(SaveTo::As),
             Command::SaveCopy => self.save(SaveTo::Copy),
-            Command::Encrypt => self.open_security(false),
             // Also where keys are kept, so it needs no document.
             Command::Protect => self.open_protect(),
-            Command::Sign | Command::BackInk => self.open_security(true),
+            Command::Sign | Command::BackInk => self.open_signing(),
             Command::Print => self.open_print(),
             // Passed on as the key presses they stand for, so whatever has
             // the keys (a text box, the page's marks) takes them.
@@ -294,58 +292,12 @@ impl Viewer {
         }
     }
 
-    /// The menu behind the button at the start of the toolbar, for
-    /// platforms without a menu bar: the same menus, as submenus.
-    pub(super) fn main_menu(&mut self, ui: &mut egui::Ui) {
-        let mut picked = None;
-        let response = ui
-            .menu_button(
-                crate::icons::Icon::Menu
-                    .image()
-                    .tint(ui.visuals().text_color()),
-                |ui| {
-                    ui.set_min_width(190.0);
-                    for def in MENUS {
-                        ui.menu_button(def.title, |ui| {
-                            self.menu_entries(ui, def.entries, &mut picked);
-                        });
-                    }
-                    ui.separator();
-                    self.menu_entries(ui, APP, &mut picked);
-                },
-            )
-            .response
-            .on_hover_text("Menu");
-        response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Menu"));
-        if let Some(c) = picked {
-            self.run_command(c);
-        }
-    }
-
-    pub(super) fn horizontal_menu(
-        &mut self,
+    pub(super) fn menu_entries(
+        &self,
         ui: &mut egui::Ui,
-        chrome: crate::chrome::ToolbarChrome,
+        entries: &[Entry],
+        picked: &mut Option<Command>,
     ) {
-        let mut picked = None;
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for def in MENUS {
-                    ui.menu_button(def.title, |ui| {
-                        self.menu_entries(ui, def.entries, &mut picked)
-                    });
-                }
-                ui.menu_button("Atelier", |ui| self.menu_entries(ui, APP, &mut picked));
-                chrome.drag_remaining(ui);
-            });
-        });
-        if let Some(command) = picked {
-            self.run_command(command);
-        }
-    }
-
-    fn menu_entries(&self, ui: &mut egui::Ui, entries: &[Entry], picked: &mut Option<Command>) {
         ui.set_min_width(230.0);
         for e in entries {
             match e {

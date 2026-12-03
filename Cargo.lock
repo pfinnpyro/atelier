@@ -445,6 +445,7 @@ dependencies = [
  "atelier-font",
  "atelier-render",
  "atelier-syntax",
+ "serde",
 ]
 
 [[package]]
@@ -455,10 +456,13 @@ version = "1.3.0-beta.2"
 name = "atelier-ffi"
 version = "1.3.0-beta.2"
 dependencies = [
+ "atelier-convert",
+ "atelier-form",
  "atelier-raster",
  "atelier-render",
  "atelier-syntax",
  "csbindgen",
+ "serde_json",
 ]
 
 [[package]]
@@ -488,6 +492,7 @@ dependencies = [
  "atelier-render",
  "atelier-syntax",
  "atelier-view",
+ "roxmltree 0.21.2",
 ]
 
 [[package]]

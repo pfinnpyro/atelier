@@ -1,4 +1,4 @@
-namespace Atelier;
+namespace Atelier.Rendering;
 
 /// <summary>How rendered pixels are laid out. All formats are 4 bytes per
 /// pixel, rows from top to bottom.</summary>

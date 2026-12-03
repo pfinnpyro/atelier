@@ -402,6 +402,49 @@ fn empty_user_password_opens_without_asking() {
     );
 }
 
+#[test]
+fn security_exports_preserve_streams_and_strings() {
+    use atelier_syntax::Permissions;
+
+    for (name, password) in [
+        ("rc4-40", ""),
+        ("rc4-128", "user"),
+        ("aes-128", "user"),
+        ("aes-256-r5", "user"),
+        ("aes-256", "pässwörd"),
+    ] {
+        let source = encrypted(name);
+        let doc = Document::open_with_password(source.clone(), password.as_bytes()).unwrap();
+        let old_encrypt = doc.trailer().get(b"Encrypt").and_then(Object::as_reference);
+        let plain = Document::open(doc.update().to_unencrypted_bytes().unwrap()).unwrap();
+        assert!(!plain.is_encrypted());
+        assert!(plain.trailer().get(b"Encrypt").is_none());
+        if let Some(r) = old_encrypt {
+            assert!(plain.get(r).is_err());
+        }
+        check_decrypted(&plain);
+
+        let permissions = Permissions::from_flags(Permissions::PRINT);
+        let copy = doc
+            .update()
+            .to_encrypted_bytes_with_permissions("", "new-owner", permissions)
+            .unwrap();
+        let reader = Document::open(copy.clone()).unwrap();
+        assert_eq!(reader.access(), Some(Access::User));
+        assert_eq!(reader.permissions(), Some(permissions.flags()));
+        check_decrypted(&reader);
+        let owner = Document::open_with_password(copy, b"new-owner").unwrap();
+        assert_eq!(owner.access(), Some(Access::Owner));
+        check_decrypted(&owner);
+        assert_eq!(doc.data(), source);
+        assert!(
+            doc.update()
+                .to_encrypted_bytes_with_permissions("same", "same", permissions)
+                .is_err()
+        );
+    }
+}
+
 /// Damaged files must never panic. This mutates a valid file many ways.
 #[test]
 fn mutated_files_never_panic() {

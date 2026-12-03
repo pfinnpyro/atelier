@@ -4,6 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- The machine's own runtime identifier in portable form (win-x64, linux-x64,
          osx-arm64), used to find the native library built by build-native. -->
     <AtelierHostOs Condition="$([MSBuild]::IsOSPlatform('Windows'))">win</AtelierHostOs>
@@ -12,4 +13,7 @@
     <AtelierHostRid>$(AtelierHostOs)-$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant())</AtelierHostRid>
     <AtelierNativeRoot>$(MSBuildThisFileDirectory)native/</AtelierNativeRoot>
   </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
 </Project>

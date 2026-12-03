@@ -29,4 +29,17 @@ internal static unsafe class Native
         }
         return Encoding.UTF8.GetString(buf, 0, len);
     }
+    internal static byte[] TakeBytes(AtelierStatus status, AtelierBytes bytes)
+    {
+        try
+        {
+            Check(status);
+            return new ReadOnlySpan<byte>(bytes.data, checked((int)bytes.len)).ToArray();
+        }
+        finally
+        {
+            NativeMethods.atelier_bytes_free(bytes.data, bytes.len);
+        }
+    }
+
 }

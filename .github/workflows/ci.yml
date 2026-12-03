@@ -69,13 +69,22 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - run: ./dotnet/build-native.ps1
+      - run: ./dotnet/build-native.ps1 -IncludeIntake -RequireClean
         shell: pwsh
       - name: C# bindings match the Rust code
-        run: git diff --exit-code -- dotnet/src/Atelier.Net/Interop/NativeMethods.g.cs
-      - run: dotnet test dotnet -c Release
-      - run: dotnet pack dotnet/src/Atelier.Net -c Release -o out
+        run: git diff --exit-code -- dotnet/src/Atelier.Net.Core/Interop/NativeMethods.g.cs
+      - name: Test .NET bindings and intake worker
+        shell: pwsh
+        run: |
+          $env:ATELIER_INTAKE_TEST_WORKER = (Resolve-Path target/x86_64-pc-windows-msvc/release/atelier.exe).Path
+          rustc dotnet/tests/stall-worker.rs -o target/atelier-stall-worker.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:ATELIER_INTAKE_STALL_WORKER = (Resolve-Path target/atelier-stall-worker.exe).Path
+          dotnet test dotnet -c Release
+      - run: dotnet pack dotnet/Atelier.Net.sln -c Release -o out
       - uses: actions/upload-artifact@v4
         with:
           name: Atelier.Net-nupkg
-          path: out/*.nupkg
+          path: |
+            out/*.nupkg
+            target/x86_64-pc-windows-msvc/release/atelier.exe

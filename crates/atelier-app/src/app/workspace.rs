@@ -4,10 +4,12 @@ use std::path::PathBuf;
 
 use super::{Viewer, ZoomMode, recovery, tabs::ClosedTab};
 
-const HEADER: &[u8; 5] = b"ATWS1";
+const HEADER: &[u8; 5] = b"ATWS2";
+const OLD_HEADER: &[u8; 5] = b"ATWS1";
 const MAX_WINDOWS: usize = 24;
 const MAX_TABS: usize = 256;
 const MAX_PATH: usize = 16 * 1024;
+pub(super) const MAX_GROUP: usize = 128;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
@@ -20,7 +22,7 @@ fn workspace_path() -> Option<PathBuf> {
     Some(crate::settings::Settings::path()?.with_file_name("workspace.bin"))
 }
 
-fn snapshot(viewer: &Viewer) -> Restore {
+fn snapshot(viewer: &Viewer, all: bool) -> Restore {
     let front = viewer.open.as_ref().and_then(|open| open.path.clone());
     let tabs = viewer
         .tabs
@@ -34,11 +36,16 @@ fn snapshot(viewer: &Viewer) -> Restore {
                     viewer.zoom_mode,
                 ),
             };
+            if !all && !open.tab_pinned {
+                return None;
+            }
             Some(ClosedTab {
                 path: open.path.clone()?,
                 page,
                 mode,
                 zoom: open.layout.zoom(),
+                pinned: open.tab_pinned,
+                group: open.tab_group.clone(),
             })
         })
         .take(MAX_TABS)
@@ -71,6 +78,13 @@ fn encode(windows: &[Restore]) -> Option<Vec<u8>> {
                 ZoomMode::Custom => 2,
             });
             result.extend(tab.zoom.to_le_bytes());
+            result.push(u8::from(tab.pinned));
+            let group = tab.group.as_deref().unwrap_or_default().as_bytes();
+            if group.len() > MAX_GROUP {
+                return None;
+            }
+            result.push(group.len() as u8);
+            result.extend(group);
         }
     }
     (result.len() <= MAX_FILE).then_some(result)
@@ -82,7 +96,8 @@ fn decode(bytes: &[u8]) -> Option<Vec<Restore>> {
         source.read_exact(&mut value).ok()?;
         Some(value)
     }
-    let mut source = Cursor::new(bytes.strip_prefix(HEADER)?);
+    let modern = bytes.starts_with(HEADER);
+    let mut source = Cursor::new(bytes.strip_prefix(if modern { HEADER } else { OLD_HEADER })?);
     let windows = u16::from_le_bytes(field(&mut source)?) as usize;
     if windows > MAX_WINDOWS {
         return None;
@@ -114,11 +129,32 @@ fn decode(bytes: &[u8]) -> Option<Vec<Restore>> {
             if !zoom.is_finite() {
                 return None;
             }
+            let (pinned, group) = if modern {
+                let pinned = match field(&mut source)? {
+                    [0] => false,
+                    [1] => true,
+                    _ => return None,
+                };
+                let [length] = field(&mut source)?;
+                if usize::from(length) > MAX_GROUP {
+                    return None;
+                }
+                let mut group = vec![0; usize::from(length)];
+                source.read_exact(&mut group).ok()?;
+                (
+                    pinned,
+                    (!group.is_empty()).then_some(String::from_utf8(group).ok()?),
+                )
+            } else {
+                (false, None)
+            };
             tabs.push_back(ClosedTab {
                 path,
                 page,
                 mode,
                 zoom: zoom.clamp(0.1, 8.0),
+                pinned,
+                group,
             });
         }
         let front = tabs.get(front).map(|tab| tab.path.clone());
@@ -128,7 +164,7 @@ fn decode(bytes: &[u8]) -> Option<Vec<Restore>> {
 }
 
 impl Viewer {
-    pub(super) fn restore_workspace(&mut self) {
+    pub(super) fn restore_workspace(&mut self, all: bool) {
         let Some(path) = workspace_path() else {
             return;
         };
@@ -144,9 +180,14 @@ impl Viewer {
         {
             return;
         }
-        let Some(windows) = decode(&bytes) else {
+        let Some(mut windows) = decode(&bytes) else {
             return;
         };
+        if !all {
+            for window in &mut windows {
+                window.tabs.retain(|tab| tab.pinned);
+            }
+        }
         let mut windows = windows.into_iter();
         self.workspace_last = bytes;
         if let Some(first) = windows.next() {
@@ -166,8 +207,13 @@ impl Viewer {
         }
         if let Some(tab) = self.workspace_restore.tabs.pop_front() {
             let path = tab.path.clone();
-            self.reopening.insert(path.clone(), tab);
-            self.open_path(&path);
+            if let Some(index) = self.tab_with(&path) {
+                self.switch_to(index);
+                self.restore_closed_tab(tab);
+            } else {
+                self.reopening.insert(path.clone(), tab);
+                self.open_path(&path);
+            }
             self.ctx.request_repaint_of(self.viewport);
         } else if let Some(path) = self.workspace_restore.front.take()
             && let Some(index) = self.tab_with(&path)
@@ -177,9 +223,6 @@ impl Viewer {
     }
 
     pub(super) fn store_workspace(&mut self) {
-        if !self.settings.restore_workspace {
-            return;
-        }
         let viewers =
             std::iter::once(&*self).chain(self.windows.iter().map(|window| &window.viewer));
         if viewers.clone().any(|viewer| {
@@ -191,7 +234,11 @@ impl Viewer {
             return;
         }
         // Save only on a changed document set or reading position.
-        let windows: Vec<_> = viewers.take(MAX_WINDOWS).map(snapshot).collect();
+        let all = self.settings.restore_workspace;
+        let windows: Vec<_> = viewers
+            .take(MAX_WINDOWS)
+            .map(|viewer| snapshot(viewer, all))
+            .collect();
         let Some(bytes) = encode(&windows) else {
             return;
         };
@@ -212,12 +259,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_workspace_files_from_before_pins_and_groups() {
+        let source = Restore {
+            tabs: [ClosedTab {
+                path: "Existing.pdf".into(),
+                page: 4,
+                mode: ZoomMode::FitWidth,
+                zoom: 1.5,
+                pinned: false,
+                group: None,
+            }]
+            .into(),
+            front: None,
+        };
+        let mut bytes = encode(&[source]).unwrap();
+        bytes[..OLD_HEADER.len()].copy_from_slice(OLD_HEADER);
+        bytes.truncate(bytes.len() - 2);
+        let restored = decode(&bytes).unwrap();
+        let tab = &restored[0].tabs[0];
+        assert_eq!(tab.path, PathBuf::from("Existing.pdf"));
+        assert_eq!(tab.page, 4);
+        assert!(!tab.pinned && tab.group.is_none());
+    }
+
+    #[test]
     fn workspace_preserves_tab_order_window_groups_and_unicode_paths() {
         let tab = |name: &str, page| ClosedTab {
             path: PathBuf::from(name),
             page,
             mode: ZoomMode::Custom,
             zoom: 1.25,
+            pinned: page == 9,
+            group: (page == 9).then(|| "Research".into()),
         };
         let groups = [
             Restore {
@@ -236,6 +309,8 @@ mod tests {
         assert_eq!(restored[0].front, Some("Résumé.pdf".into()));
         assert_eq!(restored[0].tabs[0].page, 2);
         assert_eq!(restored[0].tabs[1].zoom, 1.25);
+        assert!(restored[0].tabs[1].pinned);
+        assert_eq!(restored[0].tabs[1].group.as_deref(), Some("Research"));
         assert_eq!(restored[1].tabs[0].path, PathBuf::from("Separate.pdf"));
     }
 }

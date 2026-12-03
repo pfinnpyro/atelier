@@ -10,6 +10,6 @@ fn main() {
         .csharp_class_name("NativeMethods")
         .csharp_class_accessibility("internal")
         .csharp_use_function_pointer(false)
-        .generate_csharp_file("../../dotnet/src/Atelier.Net/Interop/NativeMethods.g.cs")
+        .generate_csharp_file("../../dotnet/src/Atelier.Net.Core/Interop/NativeMethods.g.cs")
         .expect("cannot write the C# bindings");
 }

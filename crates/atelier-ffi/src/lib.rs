@@ -13,10 +13,11 @@
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use atelier_raster::Color;
 use atelier_render::{RenderOptions, page_transform, render_page};
-use atelier_syntax::{Document, Error, Page};
+use atelier_syntax::{Access, Dict, Document, Error, Name, ObjRef, Object, Page, Permissions};
 
 /// Largest scale accepted: 64 device pixels per point is about 4600 dpi.
 const MAX_SCALE: f64 = 64.0;
@@ -34,7 +35,7 @@ pub enum AtelierStatus {
     PageOutOfRange = 2,
     /// The file could not be read as a PDF, even after repair.
     InvalidPdf = 3,
-    /// The file is encrypted and needs a password, which this interface does not take.
+    /// The file needs a password or the supplied password was rejected.
     Encrypted = 4,
     /// The file uses something this build does not handle yet.
     Unsupported = 5,
@@ -42,6 +43,10 @@ pub enum AtelierStatus {
     BufferTooSmall = 6,
     /// The bitmap would be larger than the engine allows.
     TooLarge = 7,
+    /// The document converter or report layout refused its input.
+    ConversionFailed = 8,
+    /// The input format was recognized but the output could not be laid out.
+    LayoutFailed = 9,
     /// A bug in the engine. The message says where.
     Internal = 99,
 }
@@ -65,7 +70,7 @@ pub enum AtelierPixelFormat {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AtelierDocumentInfo {
     pub page_count: u32,
-    /// 1 when the file is encrypted. Only files that open without a password load.
+    /// 1 when the file is encrypted.
     pub encrypted: u8,
     /// 1 when broken cross-reference data was rebuilt by scanning the file.
     pub repaired: u8,
@@ -76,7 +81,14 @@ pub struct AtelierDocumentInfo {
 /// An open PDF. Create with [`atelier_document_open`], release with
 /// [`atelier_document_free`].
 pub struct AtelierDocument {
-    doc: Document,
+    doc: Arc<Document>,
+}
+
+/// Native-owned PDF bytes. Release with `atelier_bytes_free`.
+#[repr(C)]
+pub struct AtelierBytes {
+    pub data: *const u8,
+    pub len: usize,
 }
 
 thread_local! {
@@ -128,7 +140,7 @@ fn engine_error(e: Error) -> (AtelierStatus, String) {
 
 /// # Safety
 /// `doc` is null or a live handle from [`atelier_document_open`].
-unsafe fn document<'a>(doc: *const AtelierDocument) -> Outcome<&'a Document> {
+unsafe fn document<'a>(doc: *const AtelierDocument) -> Outcome<&'a Arc<Document>> {
     // SAFETY: the caller promises `doc` is null or live; null is checked here.
     match unsafe { doc.as_ref() } {
         Some(d) => Ok(&d.doc),
@@ -188,6 +200,12 @@ pub extern "C" fn atelier_version() -> *const u8 {
     concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr()
 }
 
+/// ABI major version. Existing C entry points retain their original layouts.
+#[unsafe(no_mangle)]
+pub extern "C" fn atelier_abi_version() -> u32 {
+    1
+}
+
 /// Copies the calling thread's last error message into `buf` as UTF-8 with a
 /// NUL at the end, cut to fit `len` bytes. Returns the message length in bytes
 /// without the NUL, so a caller can pass a null `buf` first to ask the size.
@@ -226,6 +244,23 @@ pub unsafe extern "C" fn atelier_document_open(
     len: usize,
     out: *mut *mut AtelierDocument,
 ) -> AtelierStatus {
+    // SAFETY: the same caller contract applies, and a null password has length zero.
+    unsafe { atelier_document_open_with_password(data, len, std::ptr::null(), 0, out) }
+}
+
+/// Opens a PDF using password bytes. Use UTF-8 for AES-256 and Latin-1 for
+/// older encryption. A null password is accepted when its length is zero.
+///
+/// # Safety
+/// Each input is readable for its length. `out` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_document_open_with_password(
+    data: *const u8,
+    len: usize,
+    password: *const u8,
+    password_len: usize,
+    out: *mut *mut AtelierDocument,
+) -> AtelierStatus {
     guard(|| {
         if out.is_null() {
             return invalid("output pointer is null");
@@ -236,13 +271,29 @@ pub unsafe extern "C" fn atelier_document_open(
             return invalid("data is null");
         }
         // SAFETY: the caller promises `len` readable bytes at `data`.
-        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
-        let doc = Document::open(bytes.to_vec()).map_err(engine_error)?;
+        let bytes = unsafe { input(data, len) }?;
+        // SAFETY: forwarded from the caller's contract.
+        let password = unsafe { input(password, password_len) }?;
+        let doc =
+            Arc::new(Document::open_with_password(bytes.to_vec(), password).map_err(engine_error)?);
         let handle = Box::into_raw(Box::new(AtelierDocument { doc }));
         // SAFETY: as above.
         unsafe { out.write(handle) };
         Ok(())
     })
+}
+
+/// # Safety
+/// `ptr` is null or readable for `len` bytes for the duration of the call.
+unsafe fn input<'a>(ptr: *const u8, len: usize) -> Outcome<&'a [u8]> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() || len > isize::MAX as usize {
+        return invalid("invalid input buffer");
+    }
+    // SAFETY: the caller supplies a readable allocation of the stated length.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
 /// Releases a document. Null is ignored. The handle must not be used again.
@@ -284,6 +335,630 @@ pub unsafe extern "C" fn atelier_document_info(
         };
         // SAFETY: forwarded from this function's contract.
         unsafe { write(out, info) }
+    })
+}
+
+/// Reports password access (0 for plain, 1 for user, 2 for owner) and PDF permission flags.
+///
+/// # Safety
+/// `doc` is null or live. Outputs are null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_document_security(
+    doc: *const AtelierDocument,
+    access: *mut u8,
+    permissions: *mut i32,
+) -> AtelierStatus {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let doc = unsafe { document(doc) }?;
+        let value = match doc.access() {
+            None => 0,
+            Some(Access::User) => 1,
+            Some(Access::Owner) => 2,
+        };
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            write(access, value)?;
+            write(permissions, doc.permissions().unwrap_or(-4))
+        }
+    })
+}
+
+/// # Safety
+/// `out` is null or writable.
+unsafe fn bytes_out(out: *mut AtelierBytes, bytes: Vec<u8>) -> Outcome<()> {
+    if out.is_null() {
+        return invalid("output pointer is null");
+    }
+    let len = bytes.len();
+    let data = Box::into_raw(bytes.into_boxed_slice()).cast::<u8>();
+    // SAFETY: the checked output is writable and owns this allocation on success.
+    unsafe { write(out, AtelierBytes { data, len }) }
+}
+
+/// Frees native-owned bytes. A null data pointer is ignored.
+///
+/// # Safety
+/// Non-null `data` and `len` must come from a successful result and be freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_bytes_free(data: *const u8, len: usize) {
+    if !data.is_null() {
+        // SAFETY: reconstructs the exact boxed slice produced by bytes_out.
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(data.cast_mut(), len)) });
+    }
+}
+
+/// Exports original bytes (0), an unencrypted copy (1), or a fresh AES-256 copy (2).
+///
+/// # Safety
+/// `doc` is null or live. Password buffers are readable for their lengths.
+/// `out` is null or writable and receives owned bytes on success.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn atelier_document_export(
+    doc: *const AtelierDocument,
+    mode: i32,
+    user: *const u8,
+    user_len: usize,
+    owner: *const u8,
+    owner_len: usize,
+    permissions: i32,
+    out: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let doc = unsafe { document(doc) }?;
+        let bytes = match mode {
+            0 => doc.data().to_vec(),
+            1 => doc.update().to_unencrypted_bytes().map_err(engine_error)?,
+            2 => {
+                // SAFETY: forwarded from the caller.
+                let user = utf8(unsafe { input(user, user_len) }?)?;
+                // SAFETY: forwarded from the caller.
+                let owner = utf8(unsafe { input(owner, owner_len) }?)?;
+                doc.update()
+                    .to_encrypted_bytes_with_permissions(
+                        user,
+                        owner,
+                        Permissions::from_flags(permissions),
+                    )
+                    .map_err(engine_error)?
+            }
+            _ => return invalid("unknown PDF export mode"),
+        };
+        // SAFETY: forwarded from the caller.
+        unsafe { bytes_out(out, bytes) }
+    })
+}
+
+fn utf8(bytes: &[u8]) -> Outcome<&str> {
+    std::str::from_utf8(bytes)
+        .map_err(|_| (AtelierStatus::InvalidArgument, "expected UTF-8 text".into()))
+}
+
+/// Converts Word-family input (0), report JSON (1), or a PNG page (2).
+/// On success, PDF and UTF-8 JSON warnings are separately owned buffers.
+///
+/// # Safety
+/// Input is readable for its length. The three distinct outputs are null or writable.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn atelier_convert_pdf(
+    mode: i32,
+    data: *const u8,
+    len: usize,
+    width: f64,
+    height: f64,
+    pdf: *mut AtelierBytes,
+    pages: *mut u32,
+    warnings: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if pdf.is_null() || pages.is_null() || warnings.is_null() {
+            return invalid("missing conversion output");
+        }
+        if len > 512 << 20 || (mode == 1 && len > 16 << 20) {
+            return Err((
+                AtelierStatus::TooLarge,
+                "conversion input is too large".into(),
+            ));
+        }
+        // SAFETY: the caller supplies a readable allocation of the stated length.
+        let input = unsafe { input(data, len) }?;
+        let conversion = |error| (AtelierStatus::ConversionFailed, error);
+        let result = match mode {
+            0 => atelier_convert::to_pdf_checked(input).map_err(|error| match error {
+                atelier_convert::ConversionError::UnsupportedInput => (
+                    AtelierStatus::Unsupported,
+                    "not a recognized Word, RTF or OpenDocument input".into(),
+                ),
+                atelier_convert::ConversionError::UnreadableInput(error) => conversion(error),
+                atelier_convert::ConversionError::Layout(error) => {
+                    (AtelierStatus::LayoutFailed, error)
+                }
+            }),
+            1 => serde_json::from_slice(input)
+                .map_err(|e| e.to_string())
+                .and_then(atelier_convert::report_pdf)
+                .map_err(conversion),
+            2 => atelier_convert::png_pdf(input, width, height).map_err(conversion),
+            _ => return invalid("unknown conversion mode"),
+        }?;
+        let messages = serde_json::to_vec(&result.warnings)
+            .map_err(|e| (AtelierStatus::Internal, e.to_string()))?;
+        // SAFETY: outputs are distinct and were checked above.
+        unsafe {
+            write(pages, result.pages as u32)?;
+            bytes_out(pdf, result.bytes)?;
+            bytes_out(warnings, messages)
+        }
+    })
+}
+
+/// Bounds in unrotated PDF user space, with a bottom-left origin.
+#[repr(C)]
+pub struct AtelierClip {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Converts a PNG at an explicit location on a page, in top-left points.
+///
+/// # Safety
+/// Input is readable for its length; each output is null or writable.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn atelier_convert_positioned_png(
+    data: *const u8,
+    len: usize,
+    width: f64,
+    height: f64,
+    placement: AtelierClip,
+    out: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if len > 512 << 20 {
+            return Err((AtelierStatus::TooLarge, "image input is too large".into()));
+        }
+        // SAFETY: forwarded from the caller.
+        let bytes = unsafe { input(data, len) }?;
+        let area = [placement.x, placement.y, placement.width, placement.height];
+        let pdf = atelier_convert::png_pdf_on_page(bytes, width, height, area)
+            .map_err(|e| (AtelierStatus::ConversionFailed, e))?;
+        // SAFETY: forwarded from the caller.
+        unsafe { bytes_out(out, pdf.bytes) }
+    })
+}
+
+/// Measures an unwrapped line using the report font resolver.
+///
+/// # Safety
+/// Inputs are readable for their lengths; the distinct outputs are null or writable.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn atelier_measure_text(
+    text: *const u8,
+    text_len: usize,
+    font: *const u8,
+    font_len: usize,
+    size: f64,
+    advance: *mut f64,
+    warnings: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if text_len > 64 * 1024 || font_len > 1024 || advance.is_null() || warnings.is_null() {
+            return invalid("invalid measurement input sizes or output buffers");
+        }
+        // SAFETY: forwarded from the caller.
+        let text = utf8(unsafe { input(text, text_len) }?)?;
+        // SAFETY: forwarded from the caller.
+        let font = utf8(unsafe { input(font, font_len) }?)?;
+        let (width, messages) = atelier_convert::measure_text(text, font, size)
+            .map_err(|e| (AtelierStatus::ConversionFailed, e))?;
+        let json =
+            serde_json::to_vec(&messages).map_err(|e| (AtelierStatus::Internal, e.to_string()))?;
+        // SAFETY: checked above.
+        unsafe {
+            write(advance, width)?;
+            bytes_out(warnings, json)
+        }
+    })
+}
+
+/// Page geometry before and after clipping the crop box to the media box.
+#[repr(C)]
+pub struct AtelierPageGeometry {
+    pub media: AtelierClip,
+    pub crop: AtelierClip,
+    pub visible: AtelierClip,
+    pub raw_rotation: i64,
+    pub rotation: u16,
+    pub has_crop: u8,
+}
+
+/// Reports inherited geometry as well as effective clipping and rotation.
+///
+/// # Safety
+/// `doc` is live or null. `out` is writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_page_geometry(
+    doc: *const AtelierDocument,
+    index: u32,
+    out: *mut AtelierPageGeometry,
+) -> AtelierStatus {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        let page = page(unsafe { document(doc) }?, index)?;
+        let clip = |r: atelier_syntax::Rect| AtelierClip {
+            x: r.x0,
+            y: r.y0,
+            width: r.width(),
+            height: r.height(),
+        };
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            write(
+                out,
+                AtelierPageGeometry {
+                    media: clip(page.media_box),
+                    crop: clip(page.declared_crop_box.unwrap_or(page.media_box)),
+                    visible: clip(page.crop_box),
+                    raw_rotation: page.raw_rotate,
+                    rotation: page.rotate,
+                    has_crop: page.declared_crop_box.is_some().into(),
+                },
+            )
+        }
+    })
+}
+
+/// Adds printable text that reads upright after page rotation. The rectangle
+/// is in unrotated PDF user space.
+///
+/// # Safety
+/// `doc` is live or null, `text` is readable for `len`, and `out` is writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_document_review_stamp(
+    doc: *const AtelierDocument,
+    index: u32,
+    bounds: AtelierClip,
+    rgb: u32,
+    text: *const u8,
+    len: usize,
+    out: *mut *mut AtelierDocument,
+) -> AtelierStatus {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { write(out, std::ptr::null_mut()) }?;
+        // SAFETY: forwarded from the caller.
+        let doc = unsafe { document(doc) }?;
+        let page = page(doc, index)?;
+        let rect = [
+            bounds.x,
+            bounds.y,
+            bounds.x + bounds.width,
+            bounds.y + bounds.height,
+        ];
+        if !rect.iter().all(|n| n.is_finite())
+            || bounds.width <= 0.0
+            || bounds.height <= 0.0
+            || rgb > 0xffffff
+        {
+            return invalid("invalid review stamp geometry or color");
+        }
+        // SAFETY: forwarded from the caller.
+        let text = utf8(unsafe { input(text, len) }?)?;
+        let color = [16, 8, 0].map(|shift| f64::from((rgb >> shift) as u8) / 255.0);
+        let mut update = doc.update();
+        atelier_form::add_display_stamp(&mut update, page, rect, text, color)
+            .map_err(engine_error)?;
+        let bytes = update.to_bytes().map_err(engine_error)?;
+        let doc = Arc::new(doc.reopen(bytes).map_err(engine_error)?);
+        // SAFETY: checked above.
+        unsafe { write(out, Box::into_raw(Box::new(AtelierDocument { doc }))) }
+    })
+}
+
+/// Draws a clipped polyline (positive stroke width) or a filled polygon (zero width).
+///
+/// # Safety
+/// Handle is live or null. `coords` contains `len` doubles. `out` is writable or null.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn atelier_document_overlay(
+    doc: *const AtelierDocument,
+    index: u32,
+    clip: AtelierClip,
+    coords: *const f64,
+    len: usize,
+    rgb: u32,
+    stroke_width: f64,
+    out: *mut *mut AtelierDocument,
+) -> AtelierStatus {
+    guard(|| {
+        use atelier_syntax::Stream;
+        use std::fmt::Write as _;
+        // SAFETY: all pointer contracts are checked or forwarded to document().
+        let doc = unsafe { document(doc) }?;
+        let page = page(doc, index)?;
+        // SAFETY: output is checked by write().
+        unsafe { write(out, std::ptr::null_mut()) }?;
+        let number = |n: f64| n.is_finite() && n.abs() <= 1_000_000.0;
+        if coords.is_null()
+            || !(4..=200_000).contains(&len)
+            || len % 2 != 0
+            || ![clip.x, clip.y, clip.width, clip.height, stroke_width]
+                .into_iter()
+                .all(number)
+            || clip.width <= 0.0
+            || clip.height <= 0.0
+            || stroke_width < 0.0
+            || (stroke_width == 0.0 && len < 6)
+            || rgb > 0xffffff
+        {
+            return invalid("invalid overlay geometry or color");
+        }
+        // SAFETY: checked length and caller supplies readable coordinates.
+        let coords = unsafe { std::slice::from_raw_parts(coords, len) };
+        if !coords.iter().copied().all(number) {
+            return invalid("overlay coordinates must be finite and within range");
+        }
+        let [r, g, b] = [16, 8, 0].map(|shift| f64::from((rgb >> shift) as u8) / 255.0);
+        let mut ops = format!(
+            "\nQ\nq\n{:.6} {:.6} {:.6} {:.6} re W n\n",
+            clip.x, clip.y, clip.width, clip.height
+        );
+        if stroke_width == 0.0 {
+            writeln!(ops, "{r:.6} {g:.6} {b:.6} rg").unwrap();
+        } else {
+            writeln!(ops, "{r:.6} {g:.6} {b:.6} RG {stroke_width:.6} w").unwrap();
+        }
+        for (i, p) in coords.chunks_exact(2).enumerate() {
+            writeln!(
+                ops,
+                "{:.6} {:.6} {}",
+                p[0],
+                p[1],
+                if i == 0 { "m" } else { "l" }
+            )
+            .unwrap();
+        }
+        ops.push_str(if stroke_width == 0.0 {
+            "h f\nQ\n"
+        } else {
+            "S\nQ\n"
+        });
+
+        let reference = page.obj_ref.ok_or_else(|| {
+            engine_error(Error::Unsupported(
+                "overlay requires an indirect page".into(),
+            ))
+        })?;
+        let mut update = doc.update();
+        let mut dict = page.dict.clone();
+        let start = update.add(Object::Stream(Stream {
+            dict: Dict::new(),
+            data: (&b"q\n"[..]).into(),
+        }));
+        let existing = dict.get(b"Contents").cloned().unwrap_or_default();
+        let mut contents = vec![Object::Reference(start)];
+        match doc.resolve(&existing).map_err(engine_error)? {
+            Object::Null => {}
+            Object::Array(streams) => contents.extend(streams),
+            Object::Stream(_) if existing.as_reference().is_some() => contents.push(existing),
+            Object::Stream(stream) => {
+                contents.push(Object::Reference(update.add(Object::Stream(stream))))
+            }
+            _ => return invalid("page content is not a stream or an array"),
+        }
+        contents.push(Object::Reference(update.add(Object::Stream(Stream {
+            dict: Dict::new(),
+            data: ops.into_bytes().into(),
+        }))));
+        dict.insert("Contents", Object::Array(contents));
+        update.set(reference, Object::Dict(dict));
+        let bytes = update.to_bytes().map_err(engine_error)?;
+        let doc = Arc::new(doc.reopen(bytes).map_err(engine_error)?);
+        // SAFETY: checked above.
+        unsafe { write(out, Box::into_raw(Box::new(AtelierDocument { doc }))) }
+    })
+}
+
+/// Creates a blank PDF page of the requested size in points.
+///
+/// # Safety
+/// `out` is null or writable and receives owned bytes on success.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_document_create(
+    width: f64,
+    height: f64,
+    out: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if ![width, height].iter().all(|n| (1.0..=14400.0).contains(n)) {
+            return invalid("page dimensions must be between 1 and 14400 points");
+        }
+        let doc = Document::empty().map_err(engine_error)?;
+        let mut update = doc.update();
+        let root = ObjRef::new(2, 0);
+        let mut page = Dict::new();
+        page.insert("Type", Object::Name(Name::from("Page")));
+        page.insert("Parent", Object::Reference(root));
+        page.insert(
+            "MediaBox",
+            Object::Array([0.0, 0.0, width, height].map(Object::Real).to_vec()),
+        );
+        page.insert("Resources", Object::Dict(Dict::new()));
+        let page = update.add(Object::Dict(page));
+        let mut pages = doc
+            .get(root)
+            .map_err(engine_error)?
+            .as_dict()
+            .cloned()
+            .unwrap_or_default();
+        pages.insert("Count", Object::Integer(1));
+        pages.insert("Kids", Object::Array(vec![Object::Reference(page)]));
+        update.set(root, Object::Dict(pages));
+        let bytes = update
+            .to_compact_bytes(&Default::default())
+            .map_err(engine_error)?;
+        // SAFETY: forwarded from the caller.
+        unsafe { bytes_out(out, bytes) }
+    })
+}
+
+/// Merges pages, in input order, into a new document. Inputs must be unencrypted.
+///
+/// # Safety
+/// `docs` is readable for `len` live or null handles. `out` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_document_merge(
+    docs: *const *const AtelierDocument,
+    len: usize,
+    out: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if docs.is_null()
+            || len == 0
+            || len > (isize::MAX as usize) / std::mem::size_of::<*const AtelierDocument>()
+        {
+            return invalid("supply at least one document");
+        }
+        // SAFETY: the caller supplies the array and holds its document handles live.
+        let docs = unsafe { std::slice::from_raw_parts(docs, len) };
+        let mut session =
+            atelier_form::Session::new(Arc::new(Document::empty().map_err(engine_error)?));
+        for &doc in docs {
+            // SAFETY: forwarded from the caller.
+            let doc = unsafe { document(doc) }?;
+            if doc.is_encrypted() {
+                return Err((
+                    AtelierStatus::Unsupported,
+                    "export an unencrypted copy before merging".into(),
+                ));
+            }
+            doc.signature_write_policy()
+                .check(true)
+                .map_err(engine_error)?;
+            session
+                .insert_file(doc.clone(), usize::MAX)
+                .map_err(engine_error)?;
+        }
+        let built = session.build().map_err(engine_error)?;
+        if built.doc.pages().map_err(engine_error)?.is_empty() {
+            return invalid("merge needs at least one page");
+        }
+        // SAFETY: forwarded from the caller.
+        unsafe { bytes_out(out, built.doc.data().to_vec()) }
+    })
+}
+
+/// Appends the pages of an unencrypted document to a copy of the base document.
+///
+/// # Safety
+/// Both handles are live or null. `out` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_document_append(
+    base: *const AtelierDocument,
+    manifest: *const AtelierDocument,
+    out: *mut *mut AtelierDocument,
+) -> AtelierStatus {
+    guard(|| {
+        // SAFETY: forwarded to each helper.
+        unsafe { write(out, std::ptr::null_mut()) }?;
+        // SAFETY: forwarded from the caller.
+        let base = unsafe { document(base) }?;
+        // SAFETY: forwarded from the caller.
+        let manifest = unsafe { document(manifest) }?;
+        if manifest.is_encrypted() {
+            return Err((
+                AtelierStatus::Unsupported,
+                "export the manifest without encryption first".into(),
+            ));
+        }
+        manifest
+            .signature_write_policy()
+            .check(true)
+            .map_err(engine_error)?;
+        let mut session = atelier_form::Session::new(base.clone());
+        session
+            .insert_file(manifest.clone(), usize::MAX)
+            .map_err(engine_error)?;
+        let built = session.build().map_err(engine_error)?;
+        // SAFETY: checked above.
+        unsafe {
+            write(
+                out,
+                Box::into_raw(Box::new(AtelierDocument { doc: built.doc })),
+            )
+        }
+    })
+}
+
+/// Adds a printable text annotation to a page. Bounds are in unrotated PDF user space.
+///
+/// # Safety
+/// `doc` is null or live, text is readable for its length, and `out` is null or writable.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn atelier_document_stamp_text(
+    doc: *const AtelierDocument,
+    index: u32,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    rgb: u32,
+    text: *const u8,
+    len: usize,
+    out: *mut *mut AtelierDocument,
+) -> AtelierStatus {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { write(out, std::ptr::null_mut()) }?;
+        // SAFETY: forwarded from the caller.
+        let doc = unsafe { document(doc) }?;
+        page(doc, index)?;
+        // SAFETY: forwarded from the caller.
+        let text = utf8(unsafe { input(text, len) }?)?;
+        let bounds = [x, y, x + width, y + height];
+        if text.trim().is_empty()
+            || !bounds.iter().all(|n| n.is_finite())
+            || bounds[2] <= x
+            || bounds[3] <= y
+            || rgb > 0xffffff
+        {
+            return invalid(
+                "stamp needs nonempty text, finite positive bounds and a 24-bit RGB color",
+            );
+        }
+        if !atelier_form::box_text_fits(doc, text, width, height) {
+            return invalid(
+                "stamp text must fit its bounds and be representable by the PDF annotation font",
+            );
+        }
+        let color = [16, 8, 0].map(|shift| f64::from((rgb >> shift) as u8) / 255.0);
+        let mut session = atelier_form::Session::new(doc.clone());
+        session.add_annot(
+            index as usize,
+            atelier_form::NewAnnot {
+                markup: atelier_form::Markup::Box {
+                    bounds,
+                    content: atelier_form::BoxContent::Text(text.into()),
+                },
+                color,
+            },
+        );
+        let built = session.build().map_err(engine_error)?;
+        // SAFETY: the output pointer was checked above.
+        unsafe {
+            write(
+                out,
+                Box::into_raw(Box::new(AtelierDocument { doc: built.doc })),
+            )
+        }
     })
 }
 

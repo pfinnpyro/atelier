@@ -10,64 +10,12 @@ pub enum ButtonDisplay {
     IconAndText,
     TextOnly,
 }
-impl ButtonDisplay {
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::IconOnly => "icon",
-            Self::IconAndText => "both",
-            Self::TextOnly => "text",
-        }
-    }
-    fn parse(value: &str) -> Self {
-        match value {
-            "icon" => Self::IconOnly,
-            "text" => Self::TextOnly,
-            _ => Self::IconAndText,
-        }
-    }
-}
-pub const TOOLBAR_ACTIONS: [&str; 6] = [
-    "Open",
-    "Save",
-    "Fit width",
-    "Fit page",
-    "Side by side",
-    "Organize",
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MenuDisplay {
-    #[default]
-    Button,
-    Expandable,
-    TopBar,
-}
-
-impl MenuDisplay {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Button => "button",
-            Self::Expandable => "expandable",
-            Self::TopBar => "top-bar",
-        }
-    }
-
-    fn parse(value: &str) -> Self {
-        match value {
-            "expandable" => Self::Expandable,
-            "top-bar" => Self::TopBar,
-            _ => Self::Button,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub review_author: String,
     pub certify_ink: bool,
     pub theme: String,
-    pub toolbar_display: [ButtonDisplay; 6],
-    pub menu_display: MenuDisplay,
+    pub tool_labels: bool,
     /// Files open at Fit page (true) or Fit width.
     pub fit_page: bool,
     /// Turn sideways and upside-down pages upright when a file opens.
@@ -102,8 +50,7 @@ impl Default for Settings {
             review_author: "Reviewer".into(),
             certify_ink: false,
             theme: "system".into(),
-            toolbar_display: [ButtonDisplay::IconAndText; 6],
-            menu_display: MenuDisplay::default(),
+            tool_labels: false,
             fit_page: true,
             orient_on_open: true,
             ocr: true,
@@ -168,15 +115,6 @@ impl Settings {
                 continue;
             };
             let on = matches!(value.trim(), "true" | "yes" | "1" | "on");
-            if let Some(index) = key
-                .trim()
-                .strip_prefix("toolbar-")
-                .and_then(|key| key.parse::<usize>().ok())
-                .filter(|&index| index < 6)
-            {
-                s.toolbar_display[index] = ButtonDisplay::parse(value.trim());
-                continue;
-            }
             match key.trim() {
                 "theme" => {
                     s.theme = match value.trim() {
@@ -200,7 +138,7 @@ impl Settings {
                 "memory" => s.memory = crate::memory::MemoryUse::parse(value),
                 "find" => s.find_floating = value.trim() != "sidebar",
                 "shortcut-glyphs" => s.shortcut_glyphs = on,
-                "menu-display" => s.menu_display = MenuDisplay::parse(value.trim()),
+                "tool-labels" => s.tool_labels = on,
                 "check-mark" => {
                     s.check_mark = atelier_form::CheckMark::parse(value).unwrap_or_default();
                 }
@@ -238,10 +176,7 @@ impl Settings {
             if self.find_floating { "bar" } else { "sidebar" }
         ));
         text.push_str(&format!("shortcut-glyphs = {}\n", self.shortcut_glyphs));
-        text.push_str(&format!("menu-display = {}\n", self.menu_display.key()));
-        for (index, display) in self.toolbar_display.iter().enumerate() {
-            text.push_str(&format!("toolbar-{index} = {}\n", display.key()));
-        }
+        text.push_str(&format!("tool-labels = {}\n", self.tool_labels));
         text
     }
 
@@ -266,14 +201,7 @@ mod tests {
             review_author: "Ada Lovelace".into(),
             certify_ink: true,
             theme: "light".into(),
-            toolbar_display: [
-                ButtonDisplay::IconOnly,
-                ButtonDisplay::TextOnly,
-                ButtonDisplay::IconAndText,
-                ButtonDisplay::IconOnly,
-                ButtonDisplay::TextOnly,
-                ButtonDisplay::IconAndText,
-            ],
+            tool_labels: true,
             fit_page: false,
             orient_on_open: false,
             ocr: true,
@@ -287,7 +215,6 @@ mod tests {
             memory: crate::memory::MemoryUse::Low,
             find_floating: false,
             shortcut_glyphs: !cfg!(target_os = "macos"),
-            menu_display: MenuDisplay::TopBar,
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
         assert_eq!(

@@ -707,6 +707,68 @@ pub(crate) fn add(update: &mut Update, page: ObjRef, a: &NewAnnot, n: usize) -> 
     Ok(annot)
 }
 
+/// Places upright text in a PDF user-space rectangle on a rotated page.
+pub fn add_display_stamp(
+    update: &mut Update<'_>,
+    page: &atelier_syntax::Page,
+    bounds: [f64; 4],
+    text: &str,
+    color: [f64; 3],
+) -> Result<()> {
+    let page_ref = page.obj_ref.ok_or_else(|| {
+        atelier_syntax::Error::Unsupported("stamping requires an indirect page".into())
+    })?;
+    let [x0, y0, x1, y1] = bounds;
+    let (mut width, mut height) = (x1 - x0, y1 - y0);
+    if page.rotate % 180 == 90 {
+        std::mem::swap(&mut width, &mut height);
+    }
+    if !box_text_fits(update.document(), text, width, height) {
+        return Err(atelier_syntax::Error::Unsupported(
+            "review stamp text does not fit or cannot be represented by the annotation font".into(),
+        ));
+    }
+    let stamp = NewAnnot {
+        markup: Markup::Box {
+            bounds: [0.0, 0.0, width, height],
+            content: BoxContent::Text(text.into()),
+        },
+        color,
+    };
+    let annotation = add(
+        update,
+        page_ref,
+        &stamp,
+        update.document().next_object_number() as usize,
+    )?;
+    let Object::Dict(mut dict) = update.get(annotation)? else {
+        unreachable!()
+    };
+    let ap = dict
+        .get(b"AP")
+        .and_then(Object::as_dict)
+        .and_then(|d| d.get(b"N"))
+        .and_then(Object::as_reference)
+        .ok_or_else(|| atelier_syntax::Error::Structure("missing stamp appearance".into()))?;
+    let Object::Stream(mut stream) = update.get(ap)? else {
+        unreachable!()
+    };
+    let matrix = match page.rotate {
+        90 => [0, 1, -1, 0, 0, 0],
+        180 => [-1, 0, 0, -1, 0, 0],
+        270 => [0, -1, 1, 0, 0, 0],
+        _ => [1, 0, 0, 1, 0, 0],
+    };
+    stream.dict.insert(
+        "Matrix",
+        Object::Array(matrix.map(Object::Integer).to_vec()),
+    );
+    dict.insert("Rect", rect_obj(bounds));
+    update.set(ap, Object::Stream(stream));
+    update.set(annotation, Object::Dict(dict));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
@@ -125,14 +124,7 @@ fn name(value: &str) -> Object {
 // Start with an empty object graph so there is no source catalog, metadata,
 // resource stream, attachment, action or incremental revision to carry over.
 pub(super) fn empty_pdf() -> Result<Document> {
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let catalog = pdf.len();
-    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    let pages = pdf.len();
-    pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
-    let start = pdf.len();
-    write!(&mut pdf, "xref\n0 3\n0000000000 65535 f \n{catalog:010} 00000 n \n{pages:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").unwrap();
-    Document::open(pdf)
+    Document::empty()
 }
 
 fn image_page(

@@ -102,6 +102,8 @@ enum ZoomMode {
 
 /// An open file and everything known about it.
 struct Open {
+    tab_pinned: bool,
+    tab_group: Option<String>,
     new_pdf: bool,
     guides: Option<creator::Guides>,
     canvas: Option<creator::Canvas>,
@@ -254,7 +256,6 @@ pub struct Viewer {
     incoming: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     /// A tab being dragged along the row or out of the window.
     tab_drag: Option<tabs::TabDrag>,
-    menu_expanded: bool,
     tab_strip: Option<tabs::TabStrip>,
     tab_drop: Option<(usize, Pos2)>,
     viewport: egui::ViewportId,
@@ -375,9 +376,7 @@ impl Viewer {
             primary.serve(tx, v.ctx.clone());
             v.incoming = Some(rx);
         }
-        if paths.is_empty() && v.settings.restore_workspace {
-            v.restore_workspace();
-        }
+        v.restore_workspace(paths.is_empty() && v.settings.restore_workspace);
         for p in paths {
             v.open_path(&p);
         }
@@ -479,7 +478,6 @@ impl Viewer {
             locked_next: Default::default(),
             incoming: None,
             tab_drag: None,
-            menu_expanded: false,
             tab_strip: None,
             tab_drop: None,
             viewport,
@@ -729,6 +727,8 @@ impl Viewer {
         let restored = recovered.is_some();
         let session = Session::new(doc.clone());
         let mut open = Open {
+            tab_pinned: false,
+            tab_group: None,
             new_pdf: false,
             guides: creator::Guides::read(&doc),
             canvas: None,
@@ -1714,11 +1714,9 @@ impl Viewer {
 
     // ----- Panels -------------------------------------------------------
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
+    fn window_chrome(&self) -> crate::chrome::ToolbarChrome {
         use crate::chrome::ToolbarChrome;
-        use crate::settings::MenuDisplay;
-
-        let chrome = if crate::chrome::custom_windows() {
+        if crate::chrome::custom_windows() {
             ToolbarChrome::Windows
         } else if crate::chrome::integrated_mac() {
             ToolbarChrome::Mac {
@@ -1726,75 +1724,195 @@ impl Viewer {
             }
         } else {
             ToolbarChrome::Native
-        };
-        let display =
-            if cfg!(target_os = "macos") && self.settings.menu_display == MenuDisplay::TopBar {
-                MenuDisplay::Button
-            } else {
-                self.settings.menu_display
-            };
-        self.toolbar_with_chrome(ui, chrome, display);
+        }
     }
 
-    fn toolbar_with_chrome(
+    fn tools_sidebar(&mut self, ui: &mut egui::Ui) {
+        use crate::settings::ButtonDisplay;
+        if self.project_canvas_active() && ui.available_width() < 500.0 {
+            egui::Panel::bottom("compact-document-tools").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    self.file_tools(ui, ButtonDisplay::IconOnly);
+                    self.atelier_tools(ui, ButtonDisplay::IconOnly);
+                });
+            });
+            return;
+        }
+        let expanded = self.settings.tool_labels;
+        let display = if expanded {
+            ButtonDisplay::IconAndText
+        } else {
+            ButtonDisplay::IconOnly
+        };
+        egui::Panel::left("document-tools")
+            .exact_size(if expanded { 178.0 } else { 82.0 })
+            .show(ui, |ui| {
+                let available = (ui.available_height() - 40.0).max(0.0);
+                egui::ScrollArea::vertical()
+                    .max_height(available)
+                    .auto_shrink(false)
+                    .show(ui, |ui| self.document_tools(ui, display));
+                ui.separator();
+                self.atelier_tools(ui, display);
+            });
+    }
+
+    fn document_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
+        use crate::commands::{Command, MENUS};
+        use crate::icons::Icon;
+        self.file_tools(ui, display);
+        ui.separator();
+        for (label, icon, menu) in [
+            ("Views", Icon::FitPage, "View"),
+            ("Edit", Icon::Edit, "Edit"),
+            ("Go", Icon::Right, "Go"),
+            ("Tools", Icon::Tools, "Tools"),
+        ] {
+            let entries = MENUS
+                .iter()
+                .find(|definition| definition.title == menu)
+                .unwrap()
+                .entries;
+            let button = controls::toolbar_button(ui, label, icon, display, true, false);
+            if menu == "Tools" {
+                use crate::commands::Entry::Item;
+                let mut picked = None;
+                egui::Popup::menu(&button).show(|ui| {
+                    self.menu_entries(
+                        ui,
+                        &[
+                            Item(Command::EditPdfCanvas, "Edit Document", ""),
+                            Item(Command::EditPdfLayout, "Edit PDF Layout", ""),
+                            Item(Command::EditNavigation, "Page Labels and Bookmarks…", ""),
+                            Item(Command::RedactCopy, "Secure Redaction…", ""),
+                        ],
+                        &mut picked,
+                    );
+                    ui.separator();
+                    self.menu_entries(ui, entries, &mut picked);
+                });
+                if let Some(command) = picked {
+                    self.run_command(command);
+                }
+            } else {
+                self.tool_menu(&button, entries);
+            }
+        }
+        ui.separator();
+        for (label, icon, command) in [
+            ("Find", Icon::Find, Command::Find),
+            ("Pages", Icon::Sidebar, Command::Sidebar),
+            ("Inspector", Icon::SidebarRight, Command::Inspector),
+            ("Comments", Icon::Comments, Command::Comments),
+            ("Organize", Icon::Organize, Command::Organize),
+            ("Fit width", Icon::FitWidth, Command::FitWidth),
+            ("Side by side", Icon::SideBySide, Command::SideBySide),
+            ("Draw", Icon::Edit, Command::Draw),
+        ] {
+            if controls::toolbar_button(
+                ui,
+                label,
+                icon,
+                display,
+                self.command_enabled(command),
+                self.command_checked(command),
+            )
+            .clicked()
+            {
+                self.run_command(command);
+            }
+        }
+        ui.separator();
+        self.zoom_tools(ui, display);
+        self.status_tray(ui);
+        if let Some(o) = &self.open
+            && !o.warnings.is_empty()
+            && controls::toolbar_button(
+                ui,
+                &format!("Warnings ({})", o.warnings.len()),
+                Icon::Warning,
+                display,
+                true,
+                self.show_warnings,
+            )
+            .clicked()
+        {
+            self.show_warnings = !self.show_warnings;
+        }
+    }
+
+    fn file_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
+        use crate::commands::{
+            Command as C,
+            Entry::{Item, Recent, Separator, Sub},
+        };
+        use crate::icons::Icon;
+        const OPEN: &[crate::commands::Entry] = &[
+            Item(C::NewPdf, "New PDF", "Mod+N"),
+            Recent,
+            Sub("Convert Word to PDF", crate::commands::CONVERT),
+            Item(C::ReopenClosedTab, "Reopen Closed Tab", "Mod+Shift+T"),
+            Item(C::CloseTab, "Close Tab", "Mod+W"),
+            Item(C::ComparePdfs, "Compare with PDF…", ""),
+            #[cfg(windows)]
+            Item(C::ShowInExplorer, "Show in File Explorer", ""),
+        ];
+        const SAVE: &[crate::commands::Entry] = &[
+            Item(C::SaveAs, "Save As…", "Mod+Shift+S"),
+            Item(C::SaveCopy, "Save a Copy…", ""),
+            Separator,
+            Item(C::Protect, "Protect with OpenPGP…", ""),
+            Item(C::Sign, "Sign with Certificate…", ""),
+            Item(C::Print, "Print…", "Mod+P"),
+        ];
+        self.tool_split(ui, display, "Open", Icon::Open, C::Open, OPEN);
+        ui.add_enabled_ui(self.command_enabled(C::Save), |ui| {
+            self.tool_split(ui, display, "Save", Icon::Save, C::Save, SAVE);
+        });
+    }
+
+    fn tool_split(
         &mut self,
         ui: &mut egui::Ui,
-        chrome: crate::chrome::ToolbarChrome,
-        display: crate::settings::MenuDisplay,
+        display: crate::settings::ButtonDisplay,
+        label: &str,
+        icon: crate::icons::Icon,
+        command: crate::commands::Command,
+        entries: &[crate::commands::Entry],
     ) {
-        use crate::settings::MenuDisplay;
-
-        if display != MenuDisplay::Expandable
-            || (self.menu_expanded
-                && !egui::Popup::is_any_open(ui.ctx())
-                && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)))
-        {
-            self.menu_expanded = false;
+        let menu_label = format!("{label} options");
+        let (main, menu) = controls::split_button(ui, label, icon, display, &menu_label);
+        if main.on_hover_text(label).clicked() && self.command_enabled(command) {
+            self.run_command(command);
         }
-        ui.spacing_mut().interact_size.y = controls::HEIGHT;
-        let (menu_below, actions_below) = chrome.show(ui, |ui, compact| {
-            if display == MenuDisplay::Expandable {
-                let label = if self.menu_expanded {
-                    "Collapse menu"
-                } else {
-                    "Expand menu"
-                };
-                if crate::icons::button(ui, crate::icons::Icon::Menu, label)
-                    .on_hover_text(label)
-                    .clicked()
-                {
-                    self.menu_expanded = !self.menu_expanded;
-                }
-            } else if display == MenuDisplay::Button && !self.native_menu_bar() {
-                self.main_menu(ui);
-            }
-            if display == MenuDisplay::TopBar || self.menu_expanded {
-                if !compact {
-                    self.horizontal_menu(ui, chrome);
-                }
-                return (compact, display == MenuDisplay::TopBar);
-            }
-            if !compact {
-                self.toolbar_buttons(ui);
-            }
-            (false, compact)
-        });
-        if menu_below {
-            self.horizontal_menu(ui, crate::chrome::ToolbarChrome::Native);
-        }
-        if actions_below {
-            ui.horizontal_wrapped(|ui| self.toolbar_buttons(ui));
-        }
+        self.tool_menu(&menu, entries);
     }
 
-    #[cfg(target_os = "macos")]
-    fn native_menu_bar(&self) -> bool {
-        self.mac.has_menu_bar()
+    fn atelier_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
+        use crate::commands::{APP, MENUS};
+        let (atelier, help) = controls::split_button_with_menu_icon(
+            ui,
+            "Atelier",
+            crate::icons::Icon::Settings,
+            display,
+            "Help",
+            Some(crate::icons::Icon::Info),
+        );
+        self.tool_menu(&atelier.on_hover_text("Atelier"), APP);
+        let help_entries = MENUS
+            .iter()
+            .find(|definition| definition.title == "Help")
+            .unwrap()
+            .entries;
+        self.tool_menu(&help, help_entries);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn native_menu_bar(&self) -> bool {
-        false
+    fn tool_menu(&mut self, button: &egui::Response, entries: &[crate::commands::Entry]) {
+        let mut picked = None;
+        egui::Popup::menu(button).show(|ui| self.menu_entries(ui, entries, &mut picked));
+        if let Some(command) = picked {
+            self.run_command(command);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1818,112 +1936,20 @@ impl Viewer {
         self.go_to_page(page);
     }
 
-    /// The toolbar's buttons after the menu.
-    fn toolbar_buttons(&mut self, ui: &mut egui::Ui) {
-        if !self.project_canvas_active()
-            && ui
-                .add(
-                    crate::icons::Icon::Sidebar
-                        .button()
-                        .selected(self.settings.sidebar),
-                )
-                .on_hover_text(self.tip("Page pictures and outline", "F4"))
-                .clicked()
-        {
-            self.toggle_sidebar();
-        }
-        let (open, recent) = controls::split_button(
-            ui,
-            "Open",
-            controls::Icon::Open,
-            self.settings.toolbar_display[0],
-            "Recent files",
-        );
-        if open
-            .on_hover_text(self.tip("Open a PDF", "Mod+O"))
-            .clicked()
-        {
-            self.pick_file();
-        }
-        egui::Popup::menu(&recent).show(|ui| {
-            if let Some(path) = self.recent_menu(ui) {
-                self.open_recent(&path);
-            }
-        });
+    fn zoom_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
+        use crate::commands::Command;
+        use crate::icons::Icon;
         let enabled = self.open.is_some();
-        let save_display = self.settings.toolbar_display[1];
-        // Allocate the entire split button before drawing it so both halves wrap together.
-        let (save, options) = ui
-            .allocate_ui(
-                controls::split_button_size(ui, "Save", save_display),
-                |ui| {
-                    if !enabled {
-                        ui.disable();
-                    }
-                    controls::split_button(
-                        ui,
-                        "Save",
-                        controls::Icon::Save,
-                        save_display,
-                        "Save options",
-                    )
-                },
-            )
-            .inner;
-        if save
-            .on_hover_text(self.tip("Save changes", "Mod+S"))
-            .clicked()
-        {
-            self.save(SaveTo::Overwrite);
+        for (label, icon, command) in [
+            ("Zoom out", Icon::Minus, Command::ZoomOut),
+            ("Zoom in", Icon::Plus, Command::ZoomIn),
+        ] {
+            if controls::toolbar_button(ui, label, icon, display, enabled, false).clicked() {
+                self.run_command(command);
+            }
         }
-        egui::Popup::menu(&options).show(|ui| {
-            if ui
-                .add(egui::Button::new("Save").shortcut_text(self.keys("Mod+S")))
-                .on_hover_text("Save over the file it was opened from")
-                .clicked()
-            {
-                self.save(SaveTo::Overwrite);
-                ui.close();
-            }
-            if ui
-                .add(egui::Button::new("Save as…").shortcut_text(self.keys("Mod+Shift+S")))
-                .clicked()
-            {
-                self.save(SaveTo::As);
-                ui.close();
-            }
-            if ui.button("Encrypt a copy…").clicked() {
-                self.open_security(false);
-                ui.close();
-            }
-            if ui
-                .button("Protect with OpenPGP…")
-                .on_hover_text(
-                    "Encrypt the whole document for people's keys, and manage those keys",
-                )
-                .clicked()
-            {
-                self.open_protect();
-                ui.close();
-            }
-            if ui.button("Sign with certificate…").clicked() {
-                self.open_security(true);
-                ui.close();
-            }
-            if ui.button("Save a copy…").clicked() {
-                self.save(SaveTo::Copy);
-                ui.close();
-            }
-        });
-        ui.separator();
         let centre = self.view_size / 2.0;
-        if ui
-            .add_enabled(enabled, crate::icons::Icon::Minus.button())
-            .on_hover_text(self.tip("Zoom out", "Mod+-"))
-            .clicked()
-        {
-            self.zoom_by(0.8, centre);
-        }
+
         let zoom = ui
             .add_enabled(
                 enabled,
@@ -1946,111 +1972,6 @@ impl Viewer {
             self.zoom_input = format!("{:.0}%", self.zoom() * 100.0);
         } else if !zoom.has_focus() {
             self.zoom_input = format!("{:.0}%", self.zoom() * 100.0);
-        }
-        if ui
-            .add_enabled(enabled, crate::icons::Icon::Plus.button())
-            .on_hover_text(self.tip("Zoom in", "Mod+="))
-            .clicked()
-        {
-            self.zoom_by(1.25, centre);
-        }
-        if controls::toolbar_button(
-            ui,
-            "Fit width",
-            controls::Icon::FitWidth,
-            self.settings.toolbar_display[2],
-            enabled,
-            self.zoom_mode == ZoomMode::FitWidth,
-        )
-        .clicked()
-        {
-            self.zoom_mode = ZoomMode::FitWidth;
-            self.apply_fit();
-        }
-        if controls::toolbar_button(
-            ui,
-            "Fit page",
-            controls::Icon::FitPage,
-            self.settings.toolbar_display[3],
-            enabled,
-            self.zoom_mode == ZoomMode::FitPage,
-        )
-        .clicked()
-        {
-            self.zoom_mode = ZoomMode::FitPage;
-            self.apply_fit();
-        }
-        if self.project_canvas_active() {
-            return;
-        }
-        if self.can_edit_project() && ui.button("Edit Document").clicked() {
-            self.start_pdf_canvas();
-            return;
-        }
-        let facing = self.open.as_ref().is_some_and(|o| o.layout.facing_pages());
-        if controls::toolbar_button(
-            ui,
-            "Side by side",
-            controls::Icon::SideBySide,
-            self.settings.toolbar_display[4],
-            enabled && !self.organize.grid,
-            facing,
-        )
-        .on_hover_text("Show two pages side by side")
-        .clicked()
-        {
-            self.toggle_facing();
-        }
-        if controls::toolbar_button(
-            ui,
-            "Organize",
-            controls::Icon::Organize,
-            self.settings.toolbar_display[5],
-            enabled,
-            self.organize.grid,
-        )
-        .on_hover_text("Rearrange pages in a grid")
-        .clicked()
-        {
-            self.toggle_page_grid();
-        }
-        if ui
-            .add(
-                crate::icons::Icon::SidebarRight
-                    .button()
-                    .selected(self.inspector.open),
-            )
-            .on_hover_text("Toggle inspector sidebar")
-            .clicked()
-        {
-            self.inspector.open = !self.inspector.open;
-        }
-        if ui
-            .add(
-                crate::icons::Icon::Comments
-                    .button()
-                    .selected(self.annotate.comments_open),
-            )
-            .on_hover_text("Toggle comments pane")
-            .clicked()
-        {
-            self.annotate.toggle_comments();
-        }
-        self.status_tray(ui);
-        if let Some(o) = &self.open
-            && !o.warnings.is_empty()
-        {
-            let label = format!("⚠ {}", o.warnings.len());
-            if ui
-                .add(
-                    egui::Button::selectable(self.show_warnings, label)
-                        .wrap_mode(egui::TextWrapMode::Extend),
-                )
-                .on_hover_text("Problems found while reading this file")
-                .clicked()
-            {
-                self.show_warnings = !self.show_warnings;
-            }
         }
     }
 
@@ -2466,31 +2387,6 @@ impl Viewer {
         if let Some(p) = pick {
             self.open_recent(&p);
         }
-    }
-
-    /// The recent files as menu entries; returns the one picked.
-    fn recent_menu(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
-        if self.recent.files.is_empty() {
-            ui.label(egui::RichText::new("No recent files").weak());
-            return None;
-        }
-        let mut pick = None;
-        for path in &self.recent.files {
-            if ui
-                .button(display_name(path))
-                .on_hover_text(path.display().to_string())
-                .clicked()
-            {
-                pick = Some(path.clone());
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui.button("Clear the list").clicked() {
-            self.recent.clear();
-            ui.close();
-        }
-        pick
     }
 
     fn draw_pages(&mut self, ui: &egui::Ui, origin: Pos2, viewport: Rect) {
@@ -2977,14 +2873,7 @@ impl Viewer {
             self.keyboard();
         }
 
-        let mut title_bar = egui::Rangef::new(0.0, 0.0);
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(2.0);
-            let top = ui.cursor().top();
-            title_bar = egui::Rangef::new(top, top + controls::HEIGHT);
-            self.toolbar(ui);
-            ui.add_space(2.0);
-        });
+        let title_bar = self.tab_bar(ui);
         #[cfg(target_os = "macos")]
         if let Some(frame) = frame {
             self.place_traffic_lights(frame, title_bar);
@@ -2995,13 +2884,13 @@ impl Viewer {
         self.scan_cleanup_window(&ctx);
         self.compare_window(&ctx);
         self.navigation_window(&ctx);
-        self.tab_bar(ui);
         self.update_tick(&ctx);
         self.redaction_bar(ui);
         self.tool_bar(ui);
         self.geometry_bar(ui);
         self.fields_bar(ui);
         self.safety_notice(ui);
+        self.tools_sidebar(ui);
         if !self.project_canvas_active() {
             if self.settings.sidebar {
                 self.sidebar_panel(ui);

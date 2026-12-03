@@ -790,158 +790,110 @@ fn annotation_and_redaction_controls_fit_at_narrow_widths() {
 #[test]
 fn toolbar_controls_fit_without_overlap_in_narrow_scaled_windows() {
     use crate::chrome::ToolbarChrome;
-    use crate::settings::{ButtonDisplay, MenuDisplay};
-
-    let ctx = egui::Context::default();
+    let mut viewer = viewer();
+    let ctx = viewer.ctx.clone();
     ctx.enable_accesskit();
-    let mut viewer = Viewer::initialize(
-        &eframe::CreationContext::_new_kittest(ctx.clone()),
-        Settings {
-            check_updates: false,
-            ocr: false,
-            orient_on_open: false,
-            ..Default::default()
-        },
-    );
-    for title in ["First document.pdf", "Second document with a long name.pdf"] {
+    for title in ["First.pdf", "Second.pdf"] {
         viewer.open_bytes(fixture(1), title.into(), None);
     }
-    viewer.error = Some("Problem fixture".into());
-    viewer.notice = Some("Notice fixture".into());
-    viewer
-        .open
-        .as_mut()
-        .unwrap()
-        .warnings
-        .insert("Warning fixture".into());
-
-    let window_buttons = ["Minimize window", "Maximize window", "Close window"];
-    let document_buttons = [
-        "Page pictures and outline",
+    let sidebar_controls = [
         "Open",
-        "Recent files",
+        "Open options",
         "Save",
         "Save options",
+        "Views",
+        "Edit",
+        "Go",
+        "Tools",
+        "Find",
+        "Pages",
+        "Inspector",
+        "Comments",
+        "Organize",
+        "Draw",
+        "Fit width",
+        "Side by side",
+        "Zoom in",
         "Zoom out",
         "Zoom field",
-        "Zoom in",
-        "Fit width",
-        "Fit page",
-        "Side by side",
-        "Organize",
-        "Inspector sidebar",
-        "Toggle comments pane",
-        "Problem",
-        "Notice",
-        "⚠ 1",
+        "Atelier",
+        "Help",
     ];
-    let menu_buttons = ["File", "Edit", "View", "Go", "Tools", "Help", "Atelier"];
-    for chrome in [
-        ToolbarChrome::Windows,
-        ToolbarChrome::Mac {
-            traffic_light_width: 78.0,
-        },
-        ToolbarChrome::Native,
-    ] {
-        for style in [
-            ButtonDisplay::IconAndText,
-            ButtonDisplay::TextOnly,
-            ButtonDisplay::IconOnly,
+    for expanded in [false, true] {
+        viewer.settings.tool_labels = expanded;
+        for chrome in [
+            ToolbarChrome::Windows,
+            ToolbarChrome::Mac {
+                traffic_light_width: 78.0,
+            },
+            ToolbarChrome::Native,
         ] {
-            viewer.settings.toolbar_display.fill(style);
-            for (menu, expanded) in [
-                (MenuDisplay::Button, false),
-                (MenuDisplay::Expandable, false),
-                (MenuDisplay::Expandable, true),
-                (MenuDisplay::TopBar, false),
+            for (width, scale) in [
+                (1100.0, 1.0),
+                (800.0, 1.0),
+                (450.0, 1.25),
+                (320.0, 1.5),
+                (280.0, 2.0),
             ] {
-                for (width, scale) in [
-                    (1100.0, 1.0),
-                    (800.0, 1.0),
-                    (450.0, 1.25),
-                    (400.0, 1.25),
-                    (320.0, 1.5),
-                    (280.0, 2.0),
-                ] {
-                    let case = format!("{chrome:?} at {width}pt for {menu:?}/{style:?}");
-                    viewer.menu_expanded = expanded;
-                    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 460.0));
-                    let mut input = egui::RawInput {
-                        screen_rect: Some(screen),
-                        ..Default::default()
-                    };
-                    input
-                        .viewports
-                        .get_mut(&egui::ViewportId::ROOT)
-                        .unwrap()
-                        .native_pixels_per_point = Some(scale);
-                    let mut toolbar = Rect::NOTHING;
-                    let mut output = ctx.run_ui(input, |ui| {
-                        toolbar = egui::Panel::top("toolbar")
-                            .show(ui, |ui| viewer.toolbar_with_chrome(ui, chrome, menu))
-                            .response
-                            .rect;
-                        viewer.tab_bar(ui);
-                        let min_height = if menu == MenuDisplay::Button {
-                            200.0
-                        } else {
-                            150.0
-                        };
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 1000.0));
+                let mut input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                let mut tabs = egui::Rangef::new(0.0, 0.0);
+                let mut sidebar_edge = 0.0;
+                let mut output = ctx.run_ui(input, |ui| {
+                    tabs = viewer.tab_bar_with_chrome(ui, chrome);
+                    viewer.tools_sidebar(ui);
+                    sidebar_edge = ui.available_rect_before_wrap().left();
+                });
+                output.textures_delta.clear();
+                let bounds = toolbar_control_bounds(&output);
+                let label = if expanded {
+                    "Collapse tools sidebar"
+                } else {
+                    "Expand tools sidebar"
+                };
+                let mut expected = sidebar_controls.to_vec();
+                expected.extend([label, "New tab"]);
+                if width >= 800.0 {
+                    assert!(bounds[label].right() <= bounds["First.pdf"].left());
+                    assert!(bounds["Second.pdf"].right() <= bounds["New tab"].left());
+                }
+                if matches!(chrome, ToolbarChrome::Windows) {
+                    expected.extend(["Minimize window", "Maximize window", "Close window"]);
+                    assert!(bounds["Close window"].top() <= tabs.min + 8.0);
+                }
+                if let ToolbarChrome::Mac {
+                    traffic_light_width,
+                } = chrome
+                {
+                    assert!(bounds[label].left() >= traffic_light_width);
+                }
+                for name in sidebar_controls {
+                    let rect = bounds[name];
+                    assert!(
+                        rect.top() >= tabs.max && rect.right() <= sidebar_edge + 1.0,
+                        "{name} escaped the sidebar at {width}: {rect:?}"
+                    );
+                }
+                for (index, name) in expected.iter().enumerate() {
+                    let rect = bounds[*name];
+                    assert!(
+                        screen.expand(0.5).contains_rect(rect),
+                        "{name} outside {screen:?}: {rect:?}"
+                    );
+                    for other in &expected[..index] {
+                        let overlap = rect.intersect(bounds[*other]);
                         assert!(
-                            ui.available_height() >= min_height,
-                            "document area for {case}"
+                            overlap.width() <= 0.5 || overlap.height() <= 0.5,
+                            "{name} overlaps {other} at {width}"
                         );
-                        assert!((ui.ctx().pixels_per_point() - scale).abs() < f32::EPSILON);
-                    });
-                    output.textures_delta.clear();
-                    let bounds = toolbar_control_bounds(&output);
-
-                    let mut expected = Vec::new();
-                    match (menu, expanded) {
-                        (MenuDisplay::Button, _) => expected.push("Menu"),
-                        (MenuDisplay::Expandable, false) => expected.push("Expand menu"),
-                        (MenuDisplay::Expandable, true) => expected.push("Collapse menu"),
-                        (MenuDisplay::TopBar, _) => {}
-                    }
-                    if expanded || menu == MenuDisplay::TopBar {
-                        expected.extend(menu_buttons);
-                    }
-                    if !expanded {
-                        expected.extend(document_buttons);
-                        assert!(bounds["Zoom field"].width() >= 53.0);
-                    }
-                    if matches!(chrome, ToolbarChrome::Windows) {
-                        expected.extend(window_buttons);
-                        assert!(bounds["Close window"].top() < toolbar.top() + 8.0);
-                        assert!(bounds["Close window"].right() > toolbar.right() - 12.0);
-                        for pair in window_buttons.windows(2) {
-                            assert_eq!(bounds[pair[0]].center().y, bounds[pair[1]].center().y);
-                            assert!(bounds[pair[0]].right() < bounds[pair[1]].left());
-                        }
-                    }
-                    if let ToolbarChrome::Mac {
-                        traffic_light_width,
-                    } = chrome
-                    {
-                        let first = expected[0];
-                        assert!(bounds[first].left() >= toolbar.left() + traffic_light_width);
-                    }
-                    let visible = screen.intersect(toolbar).expand(0.5);
-                    for (i, label) in expected.iter().enumerate() {
-                        let rect = bounds
-                            .get(*label)
-                            .unwrap_or_else(|| panic!("missing {label} for {case}"));
-                        assert!(
-                            visible.contains_rect(*rect),
-                            "{label} {rect:?} outside {visible:?} for {case}"
-                        );
-                        for other in &expected[..i] {
-                            let overlap = rect.intersect(bounds[*other]);
-                            assert!(
-                                overlap.width() <= 0.5 || overlap.height() <= 0.5,
-                                "{label} overlaps {other} for {case}"
-                            );
-                        }
                     }
                 }
             }
@@ -952,7 +904,6 @@ fn toolbar_controls_fit_without_overlap_in_narrow_scaled_windows() {
 #[test]
 fn window_buttons_send_commands_after_toolbar_reflow() {
     use crate::chrome::ToolbarChrome;
-    use crate::settings::MenuDisplay;
 
     let mut viewer = viewer();
     let ctx = viewer.ctx.clone();
@@ -977,9 +928,7 @@ fn window_buttons_send_commands_after_toolbar_reflow() {
                     .unwrap()
                     .maximized = Some(maximized);
                 let mut output = ctx.run_ui(input, |ui| {
-                    egui::Panel::top("toolbar").show(ui, |ui| {
-                        viewer.toolbar_with_chrome(ui, ToolbarChrome::Windows, MenuDisplay::Button);
-                    });
+                    viewer.tab_bar_with_chrome(ui, ToolbarChrome::Windows);
                 });
                 output.textures_delta.clear();
                 output
@@ -997,59 +946,40 @@ fn window_buttons_send_commands_after_toolbar_reflow() {
 }
 
 #[test]
-fn menu_layouts_keep_the_expected_controls_in_each_row() {
-    use crate::chrome::ToolbarChrome;
-    use crate::settings::MenuDisplay;
-
-    fn draw(viewer: &mut Viewer, events: Vec<Event>) -> HashMap<String, Pos2> {
+fn sidebar_menus_open_from_their_own_controls() {
+    fn draw(viewer: &mut Viewer, events: Vec<Event>) -> HashMap<String, Rect> {
         let ctx = viewer.ctx.clone();
         let mut output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(850.0, 600.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(850.0, 760.0))),
                 events,
                 ..Default::default()
             },
-            |ui| {
-                viewer.toolbar_with_chrome(ui, ToolbarChrome::Windows, viewer.settings.menu_display)
-            },
+            |ui| viewer.tools_sidebar(ui),
         );
         output.textures_delta.clear();
         toolbar_control_bounds(&output)
-            .into_iter()
-            .map(|(label, rect)| (label, rect.center()))
-            .collect()
     }
-
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let mut viewer = Viewer::initialize(
-        &eframe::CreationContext::_new_kittest(ctx),
-        Settings {
-            check_updates: false,
-            ..Default::default()
-        },
-    );
-    let initial = draw(&mut viewer, Vec::new());
-    assert!(initial.contains_key("Menu") && initial.contains_key("Open"));
-    assert!(!initial.contains_key("File"));
-    viewer.settings.menu_display = MenuDisplay::Expandable;
-    let closed = draw(&mut viewer, Vec::new());
-    draw(&mut viewer, toolbar_click(closed["Expand menu"]));
-    let expanded = draw(&mut viewer, Vec::new());
-    assert!(expanded.contains_key("File"));
-    assert!(!expanded.contains_key("Open"));
-    assert!((expanded["Close window"].y - expanded["File"].y).abs() < 2.0);
-    draw(&mut viewer, toolbar_click(expanded["Collapse menu"]));
-    let collapsed = draw(&mut viewer, Vec::new());
-    assert!(collapsed.contains_key("Open") && !collapsed.contains_key("File"));
-
-    viewer.settings.menu_display = MenuDisplay::TopBar;
-    let top = draw(&mut viewer, Vec::new());
-    assert!(top["File"].y < top["Open"].y);
-    assert!((top["Close window"].y - top["File"].y).abs() < 2.0);
-    draw(&mut viewer, toolbar_click(top["File"]));
-    let file_menu = draw(&mut viewer, Vec::new());
-    assert!(file_menu.contains_key("Open Recent"));
+    for (button, entry) in [
+        ("Open options", "Open Recent"),
+        ("Save options", "Save As…"),
+        ("Views", "Highlight Form Fields"),
+        ("Tools", "Secure Redaction…"),
+        ("Atelier", "About Atelier"),
+        ("Help", "Release Notes"),
+    ] {
+        let mut viewer = viewer();
+        viewer.ctx.enable_accesskit();
+        viewer.open_bytes(fixture(1), "First.pdf".into(), None);
+        let initial = draw(&mut viewer, Vec::new());
+        let mut open = draw(&mut viewer, toolbar_click(initial[button].center()));
+        open.extend(draw(&mut viewer, Vec::new()));
+        assert!(
+            open.keys().any(|label| label.starts_with(entry)),
+            "missing {entry} in {button}: {:?}",
+            open.keys()
+        );
+    }
 }
 
 #[cfg(windows)]

@@ -168,12 +168,12 @@ impl Viewer {
         egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(240.0)
-            .min_size(200.0)
+            .size_range(super::controls::sidebar_width(ui, 150.0))
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 let current = self.current_page();
                 let count = self.open.as_ref().map_or(0, |o| o.layout.page_count());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(current > 0, crate::icons::Icon::Left.button())
                         .on_hover_text("Previous page")
@@ -314,7 +314,7 @@ impl Viewer {
                     }
                 });
                 if self.sidebar.tab == Tab::Pages {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut self.sidebar.spreads, "Thumbnail spreads");
                         ui.weak(format!("{count} pages"));
                     });

@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 use atelier_filters::encode_flate;
 use atelier_syntax::{Dict, Name, ObjRef, Object, PdfString, Stream, serialize};
 
-use crate::layout::{Op, Output};
+use crate::layout::{Graphic, Op, Output, Vector, VectorOp};
+use crate::metafile::Seg;
 use crate::model::Rgb;
 
 #[derive(Default)]
@@ -127,6 +128,144 @@ fn paint(c: Rgb, kind: &str) -> String {
     format!("{} {} {} {kind}\n", f(c[0]), f(c[1]), f(c[2]))
 }
 
+/// Glyphs set from (x, y) on a page that runs up, turned `angle` degrees.
+#[allow(clippy::too_many_arguments)]
+fn text(
+    s: &mut String,
+    out: &Output,
+    face: usize,
+    size: f64,
+    color: Rgb,
+    (x, y): (f64, f64),
+    angle: f64,
+    glyphs: &[(u32, f64)],
+) {
+    let f = &out.fonts.faces[face];
+    s.push_str("BT ");
+    s.push_str(&paint(color, "rg"));
+    if f.fake_bold {
+        s.push_str(&paint(color, "RG"));
+        let _ = write!(s, "2 Tr {:.3} w ", size / 30.0);
+    }
+    let slant = if f.fake_italic { 0.21 } else { 0.0 };
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let _ = write!(
+        s,
+        "/F{face} {size:.3} Tf {cos:.4} {sin:.4} {:.4} {:.4} {x:.3} {y:.3} Tm [<",
+        slant * cos - sin,
+        slant * sin + cos,
+    );
+    for (g, adv) in glyphs {
+        let _ = write!(s, "{g:04X}");
+        let off = (f.advance(*g) * size - adv) / size * 1000.0;
+        if off.abs() > 0.05 {
+            let _ = write!(s, "> {off:.2} <");
+        }
+    }
+    s.push_str(">] TJ");
+    if f.fake_bold {
+        s.push_str(" 0 Tr");
+    }
+    s.push_str(" ET\n");
+}
+
+/// A drawing's content, in its own points with y running up.
+fn drawing(v: &Vector, out: &Output) -> String {
+    let mut s = String::from("1 J 1 j\n");
+    let h = v.height;
+    let pt = |s: &mut String, (x, y): (f64, f64)| {
+        let _ = write!(s, "{x:.3} {:.3} ", h - y);
+    };
+    for op in &v.ops {
+        match op {
+            VectorOp::Path {
+                segs,
+                fill,
+                even_odd,
+                stroke,
+            } => {
+                if let Some(c) = fill {
+                    s.push_str(&paint(*c, "rg"));
+                }
+                if let Some((c, width)) = stroke {
+                    s.push_str(&paint(*c, "RG"));
+                    let _ = writeln!(s, "{width:.3} w");
+                }
+                for g in segs {
+                    match g {
+                        Seg::Move(p) => {
+                            pt(&mut s, *p);
+                            s.push_str("m\n");
+                        }
+                        Seg::Line(p) => {
+                            pt(&mut s, *p);
+                            s.push_str("l\n");
+                        }
+                        Seg::Curve(a, b, c) => {
+                            pt(&mut s, *a);
+                            pt(&mut s, *b);
+                            pt(&mut s, *c);
+                            s.push_str("c\n");
+                        }
+                        Seg::Close => s.push_str("h\n"),
+                    }
+                }
+                let star = if *even_odd { "*" } else { "" };
+                s.push_str(match (fill.is_some(), stroke.is_some()) {
+                    (true, true) => {
+                        if *even_odd {
+                            "B*\n"
+                        } else {
+                            "B\n"
+                        }
+                    }
+                    (true, false) => {
+                        if star.is_empty() {
+                            "f\n"
+                        } else {
+                            "f*\n"
+                        }
+                    }
+                    (false, true) => "S\n",
+                    (false, false) => "n\n",
+                });
+            }
+            VectorOp::Text {
+                x,
+                y,
+                angle,
+                face,
+                size,
+                color,
+                glyphs,
+            } => text(
+                &mut s,
+                out,
+                *face,
+                *size,
+                *color,
+                (*x, h - y),
+                *angle,
+                glyphs,
+            ),
+            VectorOp::Image {
+                x,
+                y,
+                w,
+                h: tall,
+                id,
+            } => {
+                let _ = writeln!(
+                    s,
+                    "q {w:.3} 0 0 {tall:.3} {x:.3} {:.3} cm /I{id} Do Q",
+                    h - y - tall
+                );
+            }
+        }
+    }
+    s
+}
+
 /// Only links that cannot run anything are kept.
 fn safe(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
@@ -209,6 +348,7 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
 
     let mut images = Dict::new();
     for (i, p) in out.images.iter().enumerate() {
+        let Graphic::Raster(p) = p else { continue };
         let space = ["DeviceGray", "", "DeviceRGB", "DeviceCMYK"][p.channels.clamp(1, 4) - 1];
         let mut d = dict(vec![
             ("Type", name("XObject")),
@@ -232,6 +372,27 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
             d.insert(Name::new("Filter"), name("DCTDecode"));
         }
         let o = w.stream(d, &p.data, !p.jpeg);
+        images.insert(Name::new(format!("I{i}")), o);
+    }
+    // Drawings use the fonts and bitmaps too; each fills the unit square,
+    // as a bitmap does.
+    let inner = w.add(Object::Dict(dict(vec![
+        ("Font", Object::Dict(fonts.clone())),
+        ("XObject", Object::Dict(images.clone())),
+    ])));
+    for (i, g) in out.images.iter().enumerate() {
+        let Graphic::Vector(v) = g else { continue };
+        let d = dict(vec![
+            ("Type", name("XObject")),
+            ("Subtype", name("Form")),
+            ("BBox", numbers(&[0.0, 0.0, v.width, v.height])),
+            (
+                "Matrix",
+                numbers(&[1.0 / v.width, 0.0, 0.0, 1.0 / v.height, 0.0, 0.0]),
+            ),
+            ("Resources", inner.clone()),
+        ]);
+        let o = w.stream(d, drawing(v, out).as_bytes(), true);
         images.insert(Name::new(format!("I{i}")), o);
     }
     let resources = w.add(Object::Dict(dict(vec![
@@ -285,33 +446,16 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
                     size,
                     color,
                     glyphs,
-                } => {
-                    let f = &out.fonts.faces[*face];
-                    s.push_str("BT ");
-                    s.push_str(&paint(*color, "rg"));
-                    if f.fake_bold {
-                        s.push_str(&paint(*color, "RG"));
-                        let _ = write!(s, "2 Tr {:.3} w ", size / 30.0);
-                    }
-                    let slant = if f.fake_italic { 0.21 } else { 0.0 };
-                    let _ = write!(
-                        s,
-                        "/F{face} {size:.3} Tf 1 0 {slant} 1 {x:.3} {:.3} Tm [<",
-                        flip(*y)
-                    );
-                    for (g, adv) in glyphs {
-                        let _ = write!(s, "{g:04X}");
-                        let off = (f.advance(*g) * size - adv) / size * 1000.0;
-                        if off.abs() > 0.05 {
-                            let _ = write!(s, "> {off:.2} <");
-                        }
-                    }
-                    s.push_str(">] TJ");
-                    if f.fake_bold {
-                        s.push_str(" 0 Tr");
-                    }
-                    s.push_str(" ET\n");
-                }
+                } => text(
+                    &mut s,
+                    out,
+                    *face,
+                    *size,
+                    *color,
+                    (*x, flip(*y)),
+                    0.0,
+                    glyphs,
+                ),
             }
         }
         let content = w.stream(Dict::new(), s.as_bytes(), true);

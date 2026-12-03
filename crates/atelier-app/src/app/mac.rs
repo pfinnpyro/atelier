@@ -31,12 +31,6 @@ impl Default for Mac {
     }
 }
 
-impl Mac {
-    pub(super) fn has_menu_bar(&self) -> bool {
-        self.menu_bar.is_some()
-    }
-}
-
 /// The traffic lights' width with their margins, until they are measured.
 const TRAFFIC_LIGHT_WIDTH: f32 = 78.0;
 /// From the window's edge to the close button.

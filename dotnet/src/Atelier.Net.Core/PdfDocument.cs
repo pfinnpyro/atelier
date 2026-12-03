@@ -31,6 +31,9 @@ public sealed unsafe class PdfDocument : IDisposable
     public static string EngineVersion =>
         System.Runtime.InteropServices.Marshal.PtrToStringUTF8((IntPtr)NativeMethods.atelier_version()) ?? string.Empty;
 
+    /// <summary>The major version of the native interface.</summary>
+    public static uint EngineAbiVersion => NativeMethods.atelier_abi_version();
+
     /// <summary>Opens a PDF from a file.</summary>
     /// <exception cref="AtelierException">The file is not a readable PDF.</exception>
     public static PdfDocument Open(string path) => Open(File.ReadAllBytes(path));
@@ -50,16 +53,18 @@ public sealed unsafe class PdfDocument : IDisposable
     /// <exception cref="AtelierException">The data is not a readable PDF.</exception>
     public static PdfDocument Open(ReadOnlySpan<byte> data)
     {
-        var handle = new DocumentHandle();
         AtelierDocument* doc = null;
-        AtelierStatus status;
-        fixed (byte* p = data)
+        fixed (byte* input = data)
         {
-            // A non-null pointer even for an empty span, so the engine reports
-            // "not a PDF" rather than a null argument.
             byte empty = 0;
-            status = NativeMethods.atelier_document_open(p == null ? &empty : p, (nuint)data.Length, &doc);
+            var status = NativeMethods.atelier_document_open(input == null ? &empty : input, (nuint)data.Length, &doc);
+            return TakeDocument(status, doc);
         }
+    }
+
+    internal static PdfDocument TakeDocument(AtelierStatus status, AtelierDocument* doc)
+    {
+        var handle = new DocumentHandle();
         handle.Set(doc);
         try
         {
@@ -79,7 +84,7 @@ public sealed unsafe class PdfDocument : IDisposable
     /// <summary>PDF version from the file header, such as "1.7". Empty when the header is missing.</summary>
     public string Version { get; }
 
-    /// <summary>True when the file is encrypted. Only files that open without a password load.</summary>
+    /// <summary>True when the file is encrypted.</summary>
     public bool IsEncrypted { get; }
 
     /// <summary>True when broken cross-reference data was rebuilt by scanning the file.</summary>
@@ -100,14 +105,19 @@ public sealed unsafe class PdfDocument : IDisposable
             {
                 return page;
             }
-            double w = 0, h = 0;
+            AtelierPageGeometry geometry = default;
             using (var doc = _handle.Acquire())
             {
-                Native.Check(NativeMethods.atelier_page_size(doc.Ptr, (uint)index, &w, &h));
+                Native.Check(NativeMethods.atelier_page_geometry(doc.Ptr, (uint)index, &geometry));
             }
-            return _pages[index] = new PdfPage(this, index, w, h);
+            static PdfPageBox Box(AtelierClip r) => new(r.x, r.y, r.width, r.height);
+            return _pages[index] = new PdfPage(this, index, new PdfPageGeometry(
+                Box(geometry.media), geometry.has_crop == 0 ? null : Box(geometry.crop),
+                Box(geometry.visible), geometry.raw_rotation, geometry.rotation));
         }
     }
+
+    internal DocumentHandle Handle => _handle;
 
     internal DocumentHandle.Lease Acquire() => _handle.Acquire();
 

@@ -21,14 +21,15 @@ mod text_layer;
 mod traits;
 mod xfa;
 mod xml;
+mod xmp;
 
 use std::collections::{HashMap, HashSet};
 
 use atelier_syntax::{Dict, Document, ObjRef, Object, Rect, Result};
 
 pub use annots::{
-    BoxContent, Graphic, Markup, NOTE_SIZE, NewAnnot, Review, annotation_date, box_text_fits,
-    line_quads,
+    BoxContent, Graphic, Markup, NOTE_SIZE, NewAnnot, Review, add_display_stamp, annotation_date,
+    box_text_fits, line_quads,
 };
 pub use da::DefaultAppearance;
 pub use detect::{

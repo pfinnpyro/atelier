@@ -690,3 +690,106 @@ fn repeat_counts_cannot_ask_for_millions_of_cells() {
         pdf.warnings
     );
 }
+
+/// A chart is drawn from the values saved with it: its series, categories
+/// and value labels are in the PDF.
+#[test]
+fn draws_a_chart_from_its_values() {
+    let pt = |i: usize, v: &str| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#);
+    let cats = format!(r#"<c:ptCount val="2"/>{}{}"#, pt(0, "Alpha"), pt(1, "Beta"));
+    let vals = format!(r#"<c:ptCount val="2"/>{}{}"#, pt(0, "40"), pt(1, "75"));
+    let chart = format!(
+        r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:tx><c:strRef><c:strCache><c:ptCount val="1"/>{}</c:strCache></c:strRef></c:tx><c:cat><c:strRef><c:strCache>{cats}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache>{vals}</c:numCache></c:numRef></c:val></c:ser></c:barChart><c:catAx/><c:valAx/></c:plotArea><c:legend/></c:chart></c:chartSpace>"#,
+        pt(0, "Revenue")
+    );
+    let body = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="3657600" cy="2286000"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="c" r:id="rc"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let rels = r#"<Relationship Id="rc" Type="http://x/chart" Target="charts/chart1.xml"/>"#;
+    let data = docx_body(body, &[("word/charts/chart1.xml", chart.as_bytes())], rels);
+    let (p, w) = pages("chart.pdf", &data);
+    has(&p.join(" "), &["Revenue", "Alpha", "Beta", "80"]);
+    assert!(!w.iter().any(|w| w.contains("chart")), "{w:?}");
+}
+
+/// A small EMF: a box and a line of text.
+fn emf(words: &str) -> Vec<u8> {
+    let rec = |kind: u32, body: &[u8]| {
+        let mut r = kind.to_le_bytes().to_vec();
+        r.extend(le32(body.len() as u32 + 8));
+        r.extend(body);
+        r
+    };
+    let ints = |v: &[i32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let mut out = ints(&[1, 108, 0, 0, 199, 99, 0, 0, 5080, 2540]);
+    out.extend(b" EMF");
+    out.extend(ints(&[
+        0x10000, 0, 0, 0, 0, 0, 0, 100, 100, 25, 25, 0, 0, 0, 0, 0,
+    ]));
+    out.truncate(108);
+    out.extend(rec(43, &ints(&[10, 10, 190, 40])));
+    let units: Vec<u8> = words.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut t = vec![0u8; 28];
+    t.extend(ints(&[
+        10,
+        70,
+        words.encode_utf16().count() as i32,
+        76,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]));
+    t.extend(&units);
+    while t.len() % 4 != 0 {
+        t.push(0);
+    }
+    out.extend(rec(84, &t));
+    out.extend(rec(14, &[0; 12]));
+    out
+}
+
+/// A small WMF with no placeable header: a window and a line of text.
+fn wmf(words: &str) -> Vec<u8> {
+    let w16 = |v: &[u16]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let rec = |func: u16, params: &[u8]| {
+        let mut r = le32((6 + params.len() as u32).div_ceil(2)).to_vec();
+        r.extend(le16(func));
+        r.extend(params);
+        if r.len() % 2 != 0 {
+            r.push(0);
+        }
+        r
+    };
+    let mut out = w16(&[1, 9, 0x300, 0, 0, 0, 0, 0, 0]);
+    out.extend(rec(0x020c, &w16(&[100, 400])));
+    let mut t = le16(words.len() as u16).to_vec();
+    t.extend(words.as_bytes());
+    if words.len() % 2 != 0 {
+        t.push(0);
+    }
+    t.extend(w16(&[60, 10]));
+    out.extend(rec(0x0521, &t));
+    out.extend(rec(0, &[]));
+    out
+}
+
+/// EMF and WMF pictures in RTF are drawn, their words with them.
+#[test]
+fn draws_metafile_pictures() {
+    let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let rtf = format!(
+        r#"{{\rtf1\ansi{{\fonttbl{{\f0 Arial;}}}}\pard Before\par{{\pict\emfblip\picwgoal2880\pichgoal1440 {}}}\par{{\pict\wmetafile8\picwgoal2880\pichgoal720 {}}}\par After\par}}"#,
+        hex(&emf("Enhanced words")),
+        hex(&wmf("Windows words"))
+    );
+    let (p, w) = pages("metafiles.pdf", rtf.as_bytes());
+    has(
+        &p.join(" "),
+        &["Before", "Enhanced words", "Windows words", "After"],
+    );
+    assert!(
+        !w.iter().any(|w| w.contains("EMF") || w.contains("WMF")),
+        "{w:?}"
+    );
+}

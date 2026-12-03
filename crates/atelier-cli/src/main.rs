@@ -59,6 +59,9 @@ Usage:
                                            save the pages listed as a new file
   atelier merge <file.pdf> <more.pdf...> -o <out.pdf>
                                            add the other files' pages at the end
+  atelier intake [page]                    read a bounded unencrypted PDF from stdin;
+                                           print the page count, or render a zero-based page to PNG
+  atelier intake-word                      convert bounded Office input from stdin with links omitted
   atelier keygen <name> -o <base> [--curve p256|p384]
                                            make an OpenPGP key (NIST P-256 unless told
                                            otherwise) for `Name <address>`: writes
@@ -93,6 +96,26 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
+    if matches!(args, [command] if command == "intake-word") {
+        let input = read_intake_input()?;
+        let result = atelier_convert::to_pdf_for_intake(&input)
+            .map_err(|_| "intake could not convert the uploaded Office document")?;
+        if result.pages == 0 || result.pages > 2_000 || result.bytes.len() > 32 << 20 {
+            return Err("intake conversion output exceeds limits".into());
+        }
+        let mut out = std::io::stdout().lock();
+        out.write_all(&(result.pages as u32).to_le_bytes())
+            .and_then(|()| out.write_all(&(result.warnings.len() as u32).to_le_bytes()))
+            .and_then(|()| out.write_all(&result.bytes))
+            .map_err(|_| "cannot write intake conversion".into())
+    } else if args.first().is_some_and(|a| a == "intake") {
+        intake(&args[1..])
+    } else {
+        run_document_command(args)
+    }
+}
+
+fn run_document_command(args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
     let mut password = String::new();
     if let Some(i) = args.iter().position(|a| a == "--password") {
@@ -201,6 +224,230 @@ fn run(args: &[String]) -> Result<(), String> {
         eprintln!("warning: {warning}");
     }
     result
+}
+
+fn read_intake_input() -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    const MAX_INPUT: usize = 32 << 20;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_INPUT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot read intake input")?;
+    if bytes.len() > MAX_INPUT {
+        return Err("intake input exceeds 32 MiB".into());
+    }
+    Ok(bytes)
+}
+
+fn intake(args: &[String]) -> Result<(), String> {
+    let page = match args {
+        [] => None,
+        [page] => Some(page.parse::<usize>().map_err(|_| "invalid page index")?),
+        _ => return Err("usage: atelier intake [page]".into()),
+    };
+    let bytes = read_intake_input()?;
+    let doc = Document::open_unencrypted_only(bytes).map_err(|error| match error {
+        Error::Password => "intake refuses encrypted PDFs",
+        _ => "intake requires a PDF with intact cross-reference data",
+    })?;
+    if atelier_pgp::protected_payload(&doc)
+        .map_err(|_| "invalid protected PDF")?
+        .is_some()
+    {
+        return Err("intake refuses OpenPGP-protected PDFs".into());
+    }
+    validate_intake_objects(&doc)?;
+    let pages = doc.pages().map_err(|_| "invalid page tree")?;
+    if pages.is_empty() || pages.len() > 2_000 {
+        return Err("intake page count is outside limits".into());
+    }
+    let mut out = std::io::stdout().lock();
+    if let Some(index) = page {
+        let page = pages.get(index).ok_or("page index is out of range")?;
+        let (_, width, height) = atelier_render::page_transform(page, 1.0);
+        if width > 4096 || height > 4096 || width.saturating_mul(height) > 4_000_000 {
+            return Err("intake render exceeds pixel limits".into());
+        }
+        let rendered = render_page(
+            &doc,
+            page,
+            &RenderOptions {
+                scale: 1.0,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| "cannot render intake page")?;
+        let png = png::encode_rgba(width, height, &rendered.pixmap.to_rgba());
+        out.write_all(&png)
+            .map_err(|_| "cannot write intake image")?;
+    } else {
+        writeln!(out, "{}", pages.len()).map_err(|_| "cannot write intake result")?;
+    }
+    Ok(())
+}
+
+fn validate_intake_objects(doc: &Document) -> Result<(), String> {
+    const MAX_OBJECTS: usize = 50_000;
+    const MAX_STREAM: usize = 8 << 20;
+    const MAX_DECODED: usize = 96 << 20;
+    const MAX_IMAGE_PIXELS: usize = 8_000_000;
+    const MAX_TOTAL_IMAGE_PIXELS: usize = 32_000_000;
+
+    #[derive(Default)]
+    struct Limits {
+        decoded: usize,
+        pixels: usize,
+    }
+
+    fn check(
+        doc: &Document,
+        value: &Object,
+        limits: &mut Limits,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 64 {
+            return Err("intake object nesting exceeds limits".into());
+        }
+        let dict = match value {
+            Object::Dict(dict) => dict,
+            Object::Stream(stream) => &stream.dict,
+            Object::Array(values) => {
+                for value in values {
+                    check(doc, value, limits, depth + 1)?;
+                }
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        let key = |name| {
+            doc.get_key(dict, name)
+                .map_err(|_| "invalid intake object".to_string())
+        };
+        let has_name = |value: &Object, names: &[&[u8]]| {
+            value
+                .as_name()
+                .is_some_and(|n| names.contains(&n.as_bytes()))
+        };
+        if [
+            b"AA".as_slice(),
+            b"JS",
+            b"JavaScript",
+            b"EmbeddedFiles",
+            b"AF",
+            b"EF",
+            b"XFA",
+        ]
+        .iter()
+        .any(|key| dict.contains_key(key))
+            || has_name(
+                &key(b"S")?,
+                &[
+                    b"JavaScript",
+                    b"URI",
+                    b"Launch",
+                    b"GoToR",
+                    b"GoToE",
+                    b"SubmitForm",
+                    b"ImportData",
+                    b"Rendition",
+                ],
+            )
+            || has_name(
+                &key(b"Subtype")?,
+                &[
+                    b"RichMedia",
+                    b"3D",
+                    b"FileAttachment",
+                    b"Movie",
+                    b"Sound",
+                    b"Screen",
+                ],
+            )
+            || dict
+                .get(b"OpenAction")
+                .is_some_and(|action| !doc.resolve(action).is_ok_and(|a| a.as_array().is_some()))
+        {
+            return Err("intake refuses active content or attachments".into());
+        }
+        if let Object::Stream(stream) = value {
+            if stream.data.len() > MAX_STREAM || dict.contains_key(b"F") {
+                return Err("intake refuses oversized or external streams".into());
+            }
+            let filters = match key(b"Filter")? {
+                Object::Null => Vec::new(),
+                Object::Array(filters) => filters,
+                other => vec![other],
+            };
+            for filter in filters {
+                let filter = doc
+                    .resolve(&filter)
+                    .map_err(|_| "invalid intake stream filter")?;
+                if !has_name(
+                    &filter,
+                    &[
+                        b"FlateDecode",
+                        b"Fl",
+                        b"ASCII85Decode",
+                        b"A85",
+                        b"ASCIIHexDecode",
+                        b"AHx",
+                        b"DCTDecode",
+                        b"DCT",
+                        b"RunLengthDecode",
+                        b"RL",
+                    ],
+                ) {
+                    return Err("intake refuses a stream filter outside its allowlist".into());
+                }
+            }
+            if has_name(&key(b"Subtype")?, &[b"Image"]) {
+                let pixels = key(b"Width")?
+                    .as_i64()
+                    .zip(key(b"Height")?.as_i64())
+                    .and_then(|(width, height)| {
+                        usize::try_from(width)
+                            .ok()?
+                            .checked_mul(usize::try_from(height).ok()?)
+                    })
+                    .filter(|n| (1..=MAX_IMAGE_PIXELS).contains(n))
+                    .ok_or("intake image dimensions exceed limits")?;
+                limits.pixels = limits.pixels.saturating_add(pixels);
+                if limits.pixels > MAX_TOTAL_IMAGE_PIXELS {
+                    return Err("intake total image pixels exceed limits".into());
+                }
+            }
+            let decoded = doc
+                .decode_stream(stream)
+                .map_err(|_| "intake could not decode a stream")?;
+            limits.decoded = limits.decoded.saturating_add(decoded.data.len());
+            if decoded.data.len() > MAX_STREAM || limits.decoded > MAX_DECODED {
+                return Err("intake decoded streams exceed limits".into());
+            }
+        }
+        for (_, value) in dict.iter() {
+            check(doc, value, limits, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    let numbers = doc.object_numbers();
+    if numbers.len() > MAX_OBJECTS {
+        return Err("intake object count exceeds limits".into());
+    }
+    let mut limits = Limits::default();
+    for number in numbers {
+        let generation = match doc.xref_entry(number) {
+            Some(XrefEntry::Offset { generation, .. }) => generation,
+            _ => 0,
+        };
+        let value = doc
+            .get(ObjRef::new(number, generation))
+            .map_err(|_| "invalid intake object")?;
+        check(doc, &value, &mut limits, 0)?;
+    }
+    Ok(())
 }
 
 type Out<'a> = std::io::StdoutLock<'a>;

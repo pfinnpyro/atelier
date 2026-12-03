@@ -4,9 +4,10 @@ use eframe::egui::{self, Vec2};
 #[derive(Clone, Copy)]
 pub enum Icon {
     Settings,
+    Edit,
+    Tools,
     Comments,
     Find,
-    Menu,
     Left,
     Right,
     Minus,
@@ -34,9 +35,10 @@ impl Icon {
     pub fn image(self) -> egui::Image<'static> {
         let source = match self {
             Self::Find => egui::include_image!("../assets/icons/find.svg"),
-            Self::Menu => egui::include_image!("../assets/icons/menu.svg"),
             Self::Comments => egui::include_image!("../assets/icons/comments.svg"),
             Self::Settings => egui::include_image!("../assets/icons/settings.svg"),
+            Self::Edit => egui::include_image!("../assets/icons/edit.svg"),
+            Self::Tools => egui::include_image!("../assets/icons/tools.svg"),
             Self::Left => egui::include_image!("../assets/icons/left.svg"),
             Self::Right => egui::include_image!("../assets/icons/right.svg"),
             Self::Minus => egui::include_image!("../assets/icons/minus.svg"),
@@ -61,9 +63,10 @@ impl Icon {
         };
         let label = match self {
             Self::Settings => "Settings",
+            Self::Edit => "Edit",
+            Self::Tools => "Tools",
             Self::Comments => "Toggle comments pane",
             Self::Find => "Find",
-            Self::Menu => "Menu",
             Self::Left => "Previous page",
             Self::Right => "Next page",
             Self::Minus => "Zoom out",

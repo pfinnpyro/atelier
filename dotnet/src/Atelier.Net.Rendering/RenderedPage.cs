@@ -1,4 +1,4 @@
-namespace Atelier;
+namespace Atelier.Rendering;
 
 /// <summary>A rendered page: pixels in a managed array.</summary>
 /// <param name="Width">Width in pixels.</param>

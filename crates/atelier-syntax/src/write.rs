@@ -8,21 +8,36 @@ use std::collections::BTreeMap;
 use atelier_crypto::md5;
 
 use crate::xref::XrefEntry;
-use crate::{Dict, Document, Error, Name, ObjRef, Object, PdfString, Result};
+use crate::{Dict, Document, Error, Name, ObjRef, Object, PdfString, Permissions, Result};
 
 /// Edits to a document, written with [`Update::to_bytes`].
 pub struct Update<'a> {
     doc: &'a Document,
     objects: BTreeMap<u32, (u16, Object)>,
+    info: Option<ObjRef>,
     next: u32,
 }
 
 impl Document {
+    /// Creates a PDF with an empty page tree for building a new document.
+    pub fn empty() -> Result<Self> {
+        use std::io::Write as _;
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let catalog = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        let pages = pdf.len();
+        pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+        let start = pdf.len();
+        write!(&mut pdf, "xref\n0 3\n0000000000 65535 f \n{catalog:010} 00000 n \n{pages:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").unwrap();
+        Self::open(pdf)
+    }
+
     /// Starts a set of edits to this document.
     pub fn update(&self) -> Update<'_> {
         Update {
             doc: self,
             objects: BTreeMap::new(),
+            info: None,
             next: self.next_object_number(),
         }
     }
@@ -34,12 +49,23 @@ impl<'a> Update<'a> {
     }
 
     /// Exports a fresh AES-256 revision 6 encrypted PDF. Does not mutate the source.
-    /// Existing encrypted files and signature fields are rejected in this first pass.
-    pub fn to_encrypted_bytes(mut self, user: &str, owner: &str) -> Result<Vec<u8>> {
-        self.doc.signature_write_policy().check(true)?;
-        if self.doc.is_encrypted() {
-            return Err(Error::Unsupported("changing existing encryption".into()));
+    pub fn to_encrypted_bytes(self, user: &str, owner: &str) -> Result<Vec<u8>> {
+        if user.is_empty() {
+            return Err(Error::Unsupported("use a nonempty opening password".into()));
         }
+        self.to_encrypted_bytes_with_permissions(user, owner, Permissions::ALL)
+    }
+
+    /// Exports with new AES-256 passwords and permissions. An empty user
+    /// password lets readers open the copy without a prompt.
+    pub fn to_encrypted_bytes_with_permissions(
+        mut self,
+        user: &str,
+        owner: &str,
+        permissions: Permissions,
+    ) -> Result<Vec<u8>> {
+        self.doc.signature_write_policy().check(true)?;
+        self.check_encryption_rewrite()?;
         for n in self.doc.object_numbers() {
             let generation = match self.doc.xref_entry(n) {
                 Some(XrefEntry::Offset { generation, .. }) => generation,
@@ -62,18 +88,43 @@ impl<'a> Update<'a> {
                             .into(),
                     ));
                 }
-                if matches!(obj, Object::Stream(_)) && crate::document::has_identity_crypt_filter(d)
+            }
+        }
+        let r = ObjRef::new(self.next, 0);
+        let (security, dict) = crate::crypt::Security::create(user, owner, permissions, r)?;
+        self.add(Object::Dict(dict));
+        self.write_whole_secured(None, Some(&security), Some(r))
+    }
+
+    /// Rewrites an opened standard PDF without encryption or its permission
+    /// flags. The source bytes remain untouched.
+    pub fn to_unencrypted_bytes(&self) -> Result<Vec<u8>> {
+        if !self.doc.is_encrypted() {
+            return self.to_bytes();
+        }
+        self.doc.signature_write_policy().check(true)?;
+        self.check_encryption_rewrite()?;
+        self.write_whole_secured(None, None, None)
+    }
+
+    fn check_encryption_rewrite(&self) -> Result<()> {
+        if self.doc.is_encrypted()
+            && let Some(entry) = self.doc.trailer().get(b"Encrypt")
+        {
+            let dict = self.doc.resolve_dict(entry)?;
+            if let Some(filter) = dict.get(b"EFF") {
+                let embedded_filter = self.doc.resolve(filter)?;
+                let stream_filter = self.doc.get_key(&dict, b"StmF")?;
+                if embedded_filter.as_name().is_none()
+                    || embedded_filter.as_name() != stream_filter.as_name()
                 {
                     return Err(Error::Unsupported(
-                        "encrypting streams with an explicit Identity crypt filter".into(),
+                        "rewriting PDFs with a separate embedded-file crypt filter".into(),
                     ));
                 }
             }
         }
-        let r = ObjRef::new(self.next, 0);
-        let (security, dict) = crate::crypt::Security::create(user, owner, r)?;
-        self.add(Object::Dict(dict));
-        self.write_whole_secured(None, Some(&security), Some(r))
+        Ok(())
     }
 
     /// Replaces object `r`.
@@ -87,6 +138,32 @@ impl<'a> Update<'a> {
         let r = ObjRef::new(self.next, 0);
         self.set(r, obj);
         r
+    }
+
+    /// Writes the document information dictionary, creating it when absent.
+    pub fn set_info(&mut self, info: Dict) {
+        let reference = self.info.or_else(|| {
+            self.doc
+                .trailer()
+                .get(b"Info")
+                .and_then(Object::as_reference)
+        });
+        let obj = Object::Dict(info);
+        self.info = Some(if let Some(r) = reference {
+            self.set(r, obj);
+            r
+        } else {
+            self.add(obj)
+        });
+    }
+
+    fn trailer_entry(&self, key: &[u8]) -> Option<Object> {
+        if key == b"Info"
+            && let Some(info) = self.info
+        {
+            return Some(Object::Reference(info));
+        }
+        self.doc.trailer().get(key).cloned()
     }
 
     /// Object `r` as edited, or as in the file.
@@ -153,8 +230,8 @@ impl<'a> Update<'a> {
         let mut size = self.next.max(self.doc.next_object_number());
         let mut trailer = Dict::new();
         for key in [b"Root".as_slice(), b"Info", b"Encrypt"] {
-            if let Some(v) = self.doc.trailer().get(key) {
-                trailer.insert(Name::new(key), v.clone());
+            if let Some(v) = self.trailer_entry(key) {
+                trailer.insert(Name::new(key), v);
             }
         }
         if let Some(id) = new_id(self.doc, &out) {
@@ -191,8 +268,8 @@ impl<'a> Update<'a> {
         let mut seen = std::collections::HashSet::new();
         let mut todo: Vec<ObjRef> = Vec::new();
         for key in [b"Root".as_slice(), b"Info", b"Encrypt"] {
-            if let Some(Object::Reference(r)) = self.doc.trailer().get(key) {
-                todo.push(*r);
+            if let Some(Object::Reference(r)) = self.trailer_entry(key) {
+                todo.push(r);
             }
         }
         while let Some(r) = todo.pop() {
@@ -227,6 +304,8 @@ impl<'a> Update<'a> {
         encrypt: Option<ObjRef>,
     ) -> Result<Vec<u8>> {
         let doc = self.doc;
+        let changing_security = encrypt.is_some() || (doc.is_encrypted() && security.is_none());
+        let old_encrypt = doc.security().and_then(|s| s.dict_ref);
         let version = if encrypt.is_some() {
             "2.0".to_owned()
         } else {
@@ -240,6 +319,9 @@ impl<'a> Update<'a> {
         nums.dedup();
         nums.retain(|n| keep.is_none_or(|k| k.contains(n)));
         for num in nums {
+            if changing_security && old_encrypt.is_some_and(|r| r.num == num) {
+                continue;
+            }
             let (r, obj) = match self.objects.get(&num) {
                 Some((generation, obj)) => (ObjRef::new(num, *generation), obj.clone()),
                 None => {
@@ -249,7 +331,11 @@ impl<'a> Update<'a> {
                         _ => continue,
                     };
                     let r = ObjRef::new(num, generation);
-                    let Ok(obj) = doc.get(r) else { continue };
+                    let obj = match doc.get(r) {
+                        Ok(obj) => obj,
+                        Err(e) if changing_security => return Err(e),
+                        Err(_) => continue,
+                    };
                     (r, obj)
                 }
             };
@@ -257,6 +343,21 @@ impl<'a> Update<'a> {
             if let Object::Stream(s) = &obj {
                 if s.dict.is_type(b"XRef") || s.dict.is_type(b"ObjStm") {
                     continue;
+                }
+                if changing_security && let Some(filter) = s.dict.get(b"Filter") {
+                    let filter = self.resolve(filter)?;
+                    let is_crypt = |f: &Object| f.as_name().is_some_and(|n| *n == b"Crypt");
+                    let mut explicit_crypt = is_crypt(&filter);
+                    if let Some(filters) = filter.as_array() {
+                        for f in filters {
+                            explicit_crypt |= is_crypt(&self.resolve(f)?);
+                        }
+                    }
+                    if explicit_crypt {
+                        return Err(Error::Unsupported(
+                            "rewriting streams with explicit crypt filters".into(),
+                        ));
+                    }
                 }
             }
             offsets.insert(num, (out.len(), r.generation));
@@ -266,8 +367,11 @@ impl<'a> Update<'a> {
         let mut trailer = Dict::new();
         trailer.insert("Size", Object::Integer(i64::from(size)));
         for key in [b"Root".as_slice(), b"Info", b"Encrypt", b"ID"] {
-            if let Some(v) = doc.trailer().get(key) {
-                trailer.insert(Name::new(key), v.clone());
+            if changing_security && key == b"Encrypt" {
+                continue;
+            }
+            if let Some(v) = self.trailer_entry(key) {
+                trailer.insert(Name::new(key), v);
             }
         }
         if let Some(r) = encrypt {

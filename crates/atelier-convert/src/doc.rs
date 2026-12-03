@@ -634,7 +634,13 @@ impl Reader {
         if kind == 0x66 {
             body = body.get(1 + usize::from(*body.first()?)..)?;
         }
-        match blip(body, 0) {
+        // Older pictures are a WMF as it is, named by its mapping mode.
+        let found = if (1..=8).contains(&kind) && crate::metafile::is_metafile(body) {
+            Some(body.to_vec())
+        } else {
+            blip(body, 0)
+        };
+        match found {
             Some(data) => Some(Inline::Image(Image {
                 data: data.into(),
                 width,
@@ -993,7 +999,15 @@ impl Reader {
             self.doc.warn("Drawn shapes were left out.");
             return Ok(());
         };
-        if let Some(&(from, to)) = self.drawings.boxes[k].get(&spa.spid) {
+        let picture = self.drawings.shapes[k]
+            .get(&spa.spid)
+            .copied()
+            .and_then(|(i, cropped)| Some((self.drawings.blips.get(i)?.clone()?, cropped)));
+        // A shape with a picture is that picture: the story it may also
+        // have holds the embedded object (a chart) the picture shows.
+        if picture.is_none()
+            && let Some(&(from, to)) = self.drawings.boxes[k].get(&spa.spid)
+        {
             if self.boxes_done.insert(spa.spid) {
                 let saved = std::mem::take(&mut self.boxes);
                 let blocks = self.blocks(from, to);
@@ -1011,10 +1025,6 @@ impl Reader {
             }
             return Ok(());
         }
-        let picture = self.drawings.shapes[k]
-            .get(&spa.spid)
-            .copied()
-            .and_then(|(i, cropped)| Some((self.drawings.blips.get(i)?.clone()?, cropped)));
         let Some((data, cropped)) = picture else {
             self.doc.warn("Drawn shapes were left out.");
             return Ok(());
@@ -1334,6 +1344,19 @@ fn blip(d: &[u8], depth: usize) -> Option<Vec<u8>> {
         let one = |odd: bool| body.get(if odd { 33 } else { 17 }..).map(<[u8]>::to_vec);
         let found = match kind {
             0xf01e => one(instance == 0x6e1),
+            // EMF and WMF: a header of their own after the identifiers,
+            // and the picture packed unless it says not.
+            0xf01a | 0xf01b => {
+                let odd = matches!(instance, 0x3d5 | 0x217);
+                let head = body.get(if odd { 32 } else { 16 }..)?;
+                let size = (u32le(head, 0)? as usize).min(crate::metafile::MAX_BYTES);
+                let data = head.get(34..)?;
+                match head.get(32)? {
+                    0 => atelier_filters::inflate_limited(data.get(2..)?, size).ok(),
+                    _ => Some(data.to_vec()),
+                }
+                .filter(|m| crate::metafile::is_metafile(m))
+            }
             0xf01d | 0xf02a => one(matches!(instance, 0x46b | 0x6e3)),
             0xf01f => one(instance == 0x7a9).map(|dib| {
                 let h = u32le(&dib, 0).unwrap_or(40) as usize;

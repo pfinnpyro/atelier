@@ -137,11 +137,13 @@ pub(crate) fn inherit(dict: &mut Dict, page: &Page) {
     if dict.get(b"MediaBox").is_none() {
         dict.insert("MediaBox", rect(&page.media_box));
     }
-    if dict.get(b"CropBox").is_none() && page.crop_box != page.media_box {
-        dict.insert("CropBox", rect(&page.crop_box));
+    if dict.get(b"CropBox").is_none()
+        && let Some(crop) = &page.declared_crop_box
+    {
+        dict.insert("CropBox", rect(crop));
     }
-    if dict.get(b"Rotate").is_none() && page.rotate != 0 {
-        dict.insert("Rotate", Object::Integer(i64::from(page.rotate)));
+    if dict.get(b"Rotate").is_none() && page.raw_rotate != 0 {
+        dict.insert("Rotate", Object::Integer(page.raw_rotate));
     }
 }
 

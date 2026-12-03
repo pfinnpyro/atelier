@@ -471,11 +471,11 @@ impl Reader<'_> {
 
     fn close_group(&mut self) {
         let depth = self.stack.len();
-        if self.pic.as_ref().is_some_and(|p| p.0 == depth) {
-            if let Some((_, p)) = self.pic.take() {
-                self.picture(p);
-            }
-        }
+        let picture = if self.pic.as_ref().is_some_and(|p| p.0 == depth) {
+            self.pic.take().map(|(_, picture)| picture)
+        } else {
+            None
+        };
         if self.state.dest == Dest::Instruction
             && self
                 .stack
@@ -533,6 +533,10 @@ impl Reader<'_> {
         }
         if let Some(s) = self.stack.pop() {
             self.state = s;
+        }
+        if let Some(picture) = picture {
+            // An image belongs to the parent destination, not the hex-data group.
+            self.picture(picture);
         }
         self.skip = 0;
         self.pending = None;
@@ -968,7 +972,7 @@ impl Reader<'_> {
             }
 
             // Pictures.
-            "pngblip" | "jpegblip" | "dibitmap" => {
+            "pngblip" | "jpegblip" | "dibitmap" | "emfblip" | "wmetafile" => {
                 if let Some((_, p)) = &mut self.pic {
                     p.raster = true;
                     p.dib = w == "dibitmap";

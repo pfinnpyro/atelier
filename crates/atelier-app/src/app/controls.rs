@@ -120,10 +120,6 @@ pub(super) fn toolbar_button(
     })
 }
 
-pub(super) fn split_button_size(ui: &egui::Ui, label: &str, display: ButtonDisplay) -> Vec2 {
-    Vec2::new(content_width(ui, label, display) + 25.0, HEIGHT)
-}
-
 /// Fixed geometry: hover changes only paint, never margins or border width.
 pub(super) fn split_button(
     ui: &mut egui::Ui,
@@ -132,9 +128,25 @@ pub(super) fn split_button(
     display: ButtonDisplay,
     menu_help: &str,
 ) -> (Response, Response) {
-    let size = split_button_size(ui, label, display);
+    split_button_with_menu_icon(ui, label, kind, display, menu_help, None)
+}
+
+pub(super) fn split_button_with_menu_icon(
+    ui: &mut egui::Ui,
+    label: &str,
+    kind: Icon,
+    display: ButtonDisplay,
+    menu_help: &str,
+    menu_icon: Option<Icon>,
+) -> (Response, Response) {
+    let menu_width = if menu_icon.is_some() && display == ButtonDisplay::IconAndText {
+        content_width(ui, menu_help, display)
+    } else {
+        25.0
+    };
+    let size = Vec2::new(content_width(ui, label, display) + menu_width, HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let main_rect = rect.with_max_x(rect.max.x - 25.0);
+    let main_rect = rect.with_max_x(rect.max.x - menu_width);
     let arrow_rect = rect.with_min_x(main_rect.max.x);
     let main = response(ui, main_rect, ui.auto_id_with((label, "primary")), label);
     let arrow = response(ui, arrow_rect, ui.auto_id_with((label, "menu")), menu_help);
@@ -182,15 +194,30 @@ pub(super) fn split_button(
         display,
         main_visual.text_color(),
     );
-    let c = arrow_rect.center();
-    ui.painter().add(egui::Shape::line(
-        vec![
-            c + Vec2::new(-3.0, -1.5),
-            c + Vec2::new(0.0, 1.5),
-            c + Vec2::new(3.0, -1.5),
-        ],
-        Stroke::new(1.5, arrow_visual.text_color()),
-    ));
+    if let Some(menu_icon) = menu_icon {
+        if display == ButtonDisplay::IconAndText {
+            content(
+                ui,
+                arrow_rect,
+                menu_help,
+                menu_icon,
+                display,
+                arrow_visual.text_color(),
+            );
+        } else {
+            icon(ui, arrow_rect, menu_icon, arrow_visual.text_color());
+        }
+    } else {
+        let c = arrow_rect.center();
+        ui.painter().add(egui::Shape::line(
+            vec![
+                c + Vec2::new(-3.0, -1.5),
+                c + Vec2::new(0.0, 1.5),
+                c + Vec2::new(3.0, -1.5),
+            ],
+            Stroke::new(1.5, arrow_visual.text_color()),
+        ));
+    }
     (main, arrow.on_hover_text(menu_help))
 }
 
@@ -286,6 +313,13 @@ pub(super) fn parse_zoom(text: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()?;
     (value.is_finite() && (10.0..=800.0).contains(&value)).then_some(value / 100.0)
+}
+
+/// Keep enough of the remaining window available for the document.
+pub(super) fn sidebar_width(ui: &egui::Ui, minimum: f32) -> std::ops::RangeInclusive<f32> {
+    let available = ui.available_width();
+    let maximum = (available - 150.0).max(available * 0.42).max(1.0);
+    minimum.min(maximum)..=maximum
 }
 
 #[cfg(test)]

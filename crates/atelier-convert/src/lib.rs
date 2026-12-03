@@ -5,14 +5,17 @@
 //! PDF. No other program is run, macros are never looked at, and nothing a
 //! document links to is opened.
 
+mod chart;
 mod doc;
 mod docx;
 mod fonts;
 mod image;
 mod layout;
+mod metafile;
 mod model;
 mod odt;
 mod pdf;
+mod report;
 mod rtf;
 mod xml;
 mod zip;
@@ -20,6 +23,8 @@ mod zip;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+pub use report::{Report, measure_text, png_pdf, png_pdf_on_page, report_pdf};
 
 /// The extensions taken as Word documents.
 pub const WORD_EXTENSIONS: &[&str] = &["docx", "doc", "docm", "dotx", "dotm", "dot", "rtf", "odt"];
@@ -147,9 +152,44 @@ pub struct Pdf {
 /// Converts a document held in memory. What it is goes by what is in it,
 /// not its name: Word opens RTF named .doc, and so does this.
 pub fn to_pdf(data: &[u8]) -> Result<Pdf, String> {
-    let mut doc = read(data)?;
+    to_pdf_checked(data).map_err(|e| match e {
+        ConversionError::UnsupportedInput => "it is not a Word, RTF or OpenDocument file".into(),
+        ConversionError::UnreadableInput(error) | ConversionError::Layout(error) => error,
+    })
+}
+
+/// Separates format recognition, source parsing, and PDF layout failures.
+#[derive(Debug)]
+pub enum ConversionError {
+    UnsupportedInput,
+    UnreadableInput(String),
+    Layout(String),
+}
+
+pub fn to_pdf_checked(data: &[u8]) -> Result<Pdf, ConversionError> {
+    convert_bytes(data, false)
+}
+
+/// Converts uploaded Office bytes with hyperlinks omitted from the output.
+pub fn to_pdf_for_intake(data: &[u8]) -> Result<Pdf, ConversionError> {
+    convert_bytes(data, true)
+}
+
+fn convert_bytes(data: &[u8], omit_links: bool) -> Result<Pdf, ConversionError> {
+    if ![&b"PK"[..], b"{\\rtf", &[0xd0, 0xcf, 0x11, 0xe0]]
+        .iter()
+        .any(|header| data.starts_with(header))
+    {
+        return Err(ConversionError::UnsupportedInput);
+    }
+    let mut doc = read(data).map_err(ConversionError::UnreadableInput)?;
     model::sanitize(&mut doc);
-    let out = layout::lay_out(&doc)?;
+    let mut out = layout::lay_out(&doc).map_err(ConversionError::Layout)?;
+    if omit_links {
+        for page in &mut out.pages {
+            page.ops.retain(|op| !matches!(op, layout::Op::Link { .. }));
+        }
+    }
     Ok(Pdf {
         bytes: pdf::write(&out, &doc.title),
         pages: out.pages.len(),

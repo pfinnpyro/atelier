@@ -261,7 +261,6 @@ impl Viewer {
     }
 
     fn appearance_settings(&mut self, ui: &mut egui::Ui) {
-        use crate::settings::{ButtonDisplay, MenuDisplay};
         let s = &mut self.settings;
         ui.heading("Theme");
         egui::widgets::global_theme_preference_buttons(ui);
@@ -280,57 +279,7 @@ impl Viewer {
             "Save As reads {}",
             crate::commands::shortcut_text("Mod+Shift+S", s.shortcut_glyphs)
         ));
-        section(ui, "Menu layout");
-        ui.horizontal_wrapped(|ui| {
-            let button = if cfg!(target_os = "macos") {
-                "Default menu"
-            } else {
-                "Menu button"
-            };
-            ui.selectable_value(&mut s.menu_display, MenuDisplay::Button, button);
-            ui.selectable_value(
-                &mut s.menu_display,
-                MenuDisplay::Expandable,
-                "Expandable menu",
-            );
-            if !cfg!(target_os = "macos") {
-                ui.selectable_value(&mut s.menu_display, MenuDisplay::TopBar, "Top menu bar");
-            }
-        });
-        section(ui, "Toolbar buttons");
-        const MODES: [(ButtonDisplay, &str); 3] = [
-            (ButtonDisplay::IconOnly, "Icons"),
-            (ButtonDisplay::IconAndText, "Icons and text"),
-            (ButtonDisplay::TextOnly, "Text"),
-        ];
-        ui.horizontal(|ui| {
-            ui.label("Show all as");
-            let all = s.toolbar_display[0];
-            let same = s.toolbar_display.iter().all(|d| *d == all);
-            for (mode, label) in MODES {
-                if ui.selectable_label(same && all == mode, label).clicked() {
-                    s.toolbar_display.fill(mode);
-                }
-            }
-        });
-        egui::CollapsingHeader::new("Choose for each button")
-            .id_salt("toolbar-each")
-            .show(ui, |ui| {
-                egui::Grid::new("toolbar-button-display")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        for (index, label) in crate::settings::TOOLBAR_ACTIONS.iter().enumerate() {
-                            ui.label(*label);
-                            ui.horizontal(|ui| {
-                                for (mode, label) in MODES {
-                                    ui.selectable_value(&mut s.toolbar_display[index], mode, label);
-                                }
-                            });
-                            ui.end_row();
-                        }
-                    });
-            });
+        ui.checkbox(&mut s.tool_labels, "Show tools sidebar labels");
     }
 
     fn forms_settings(&mut self, ui: &mut egui::Ui) {

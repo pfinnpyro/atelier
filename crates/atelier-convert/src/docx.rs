@@ -544,6 +544,22 @@ impl<'a> Reader<'a> {
         data
     }
 
+    /// A chart, drawn from the values saved with it.
+    fn chart(&mut self, g: &Node, width: f64, height: f64) -> Result<Rc<[u8]>, &'static str> {
+        let lost = "A chart could not be read and was left out.";
+        let id = g.find("chart").and_then(|c| c.attr("id")).ok_or(lost)?;
+        let (part, external) = self.rels.get(id).cloned().ok_or(lost)?;
+        if external {
+            return Err("A chart linked from outside the document was left out.");
+        }
+        let space = self.zip.xml(&part).ok().flatten().ok_or(lost)?;
+        let drawn = crate::chart::draw(&space, width, height)?;
+        for note in drawn.notes {
+            self.doc.warn(note);
+        }
+        Ok(drawn.emf.into())
+    }
+
     fn drawing(&mut self, n: &'a Node, out: &mut Vec<Inline>) -> Result<(), String> {
         for frame in n.els() {
             let anchor = frame.name == "anchor";
@@ -608,7 +624,15 @@ impl<'a> Reader<'a> {
                     .find(|k| what.ends_with(k))
                     .unwrap_or("drawing");
                 match what {
-                    "chart" => self.doc.warn("A chart was left out."),
+                    "chart" => match self.chart(g, width, height) {
+                        Ok(data) => out.push(Inline::Image(Image {
+                            data,
+                            width,
+                            height,
+                            place,
+                        })),
+                        Err(e) => self.doc.warn(e),
+                    },
                     "diagram" => self.doc.warn("A SmartArt diagram was left out."),
                     _ => self
                         .doc
