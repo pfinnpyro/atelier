@@ -82,7 +82,9 @@ impl Viewer {
             | Command::TextBox => self.redaction.is_none() && open,
             Command::Fields => self.open.as_ref().is_some_and(|o| o.form.is_some()),
             Command::SideBySide => open && !self.organize.grid,
-            Command::EditPdfCanvas => self.can_edit_project() && !self.project_canvas_active(),
+            Command::EditPdfCanvas => {
+                open && !self.project_canvas_active() && self.redaction.is_none()
+            }
             Command::EditPdfLayout => self.can_edit_project(),
             Command::LayoutGuides => self.open.as_ref().is_some_and(|o| o.guides.is_some()),
             Command::RedactCopy => self.redaction.is_none() && open,
@@ -135,6 +137,25 @@ impl Viewer {
         if !self.command_enabled(c) {
             return;
         }
+        if matches!(
+            c,
+            Command::Comment
+                | Command::Draw
+                | Command::Rectangle
+                | Command::Ellipse
+                | Command::TextBox
+                | Command::InkSignature
+                | Command::DrawRectangle
+                | Command::DrawEllipse
+                | Command::DrawArrow
+                | Command::DrawTextBox
+                | Command::EditAnnotationGeometry
+                | Command::DetectFields
+                | Command::ComparePdfs
+                | Command::Organize
+        ) {
+            self.content_editor = Default::default();
+        }
         let centre = self.view_size / 2.0;
         let pick_tool = |v: &mut Viewer, tool: Tool| {
             v.set_tool(if v.annotate.tool == tool {
@@ -156,7 +177,13 @@ impl Viewer {
             Command::Quit => self.quit(),
             Command::NewPdf => self.new_pdf_editor(),
             Command::EditPdfLayout => self.show_pdf_layout(),
-            Command::EditPdfCanvas => self.start_pdf_canvas(),
+            Command::EditPdfCanvas => {
+                if self.can_edit_project() {
+                    self.start_pdf_canvas();
+                } else {
+                    self.start_content_editor();
+                }
+            }
             Command::LayoutGuides => {
                 if let Some(open) = &mut self.open {
                     open.show_guides = !open.show_guides;

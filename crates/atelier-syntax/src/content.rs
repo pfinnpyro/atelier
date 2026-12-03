@@ -129,6 +129,11 @@ impl<'a> ContentParser<'a> {
         }
     }
 
+    /// Offset immediately after the most recently parsed operation.
+    pub fn position(&self) -> usize {
+        self.parser.pos()
+    }
+
     fn inline_image(&mut self) -> Option<(Dict, Vec<u8>)> {
         let mut dict = Dict::new();
         loop {

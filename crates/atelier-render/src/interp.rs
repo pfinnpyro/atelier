@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::page_edit::{PageEdit, PageItem, TextRun};
 use atelier_raster::{
     BlendMode, Color, Coverage, FillRule, ImageSampling, LineCap, LineJoin, Mask, Path,
     PathBuilder, Pixmap, Point, StrokeStyle, Transform, draw_image, fill_path, rasterize_in,
@@ -150,6 +151,19 @@ pub fn extract_text(doc: &Document, page: &Page) -> Result<PageText> {
     })
 }
 
+/// Finds editable objects in the page's own content stream. Each Form
+/// XObject placement is treated as one object.
+pub fn inspect_page_content(doc: &Document, page: &Page) -> Result<PageEdit> {
+    let content = page.contents(doc)?;
+    let mut pixmap = Pixmap::filled(1, 1, Color::WHITE);
+    let mut interp = Interpreter::new(doc, &mut pixmap, Transform::IDENTITY);
+    interp.draw = false;
+    interp.text = Some(Vec::new());
+    interp.page_items = Some(Vec::new());
+    interp.run(&content, &page.resources, 0);
+    Ok(PageEdit::new(content, interp.page_items.take().unwrap()))
+}
+
 /// The straight lines, boxes and images a page draws, in default user
 /// space. Runs the page's content without drawing anything.
 pub fn extract_graphics(doc: &Document, page: &Page) -> Result<PageGraphics> {
@@ -186,6 +200,7 @@ struct TextState {
     scale: f64,
     leading: f64,
     font: Option<Arc<PdfFont>>,
+    font_name: Option<Name>,
     size: f64,
     render: u8,
     rise: f64,
@@ -199,6 +214,7 @@ impl Default for TextState {
             scale: 1.0,
             leading: 0.0,
             font: None,
+            font_name: None,
             size: 0.0,
             render: 0,
             rise: 0.0,
@@ -367,6 +383,8 @@ struct Interpreter<'a> {
     draw: bool,
     /// Collected glyphs, when extracting text.
     text: Option<Vec<TextGlyph>>,
+    page_items: Option<Vec<PageItem>>,
+    page_path_start: Option<usize>,
     /// Collected lines and boxes, when looking for tables and blanks.
     graphics: Option<PageGraphics>,
     image_point: Option<Point>,
@@ -412,6 +430,8 @@ impl<'a> Interpreter<'a> {
             cache: RenderCache::of(doc),
             draw: true,
             text: None,
+            page_items: None,
+            page_path_start: None,
             graphics: None,
             image_point: None,
             picked_image: None,
@@ -524,19 +544,140 @@ impl<'a> Interpreter<'a> {
 
     fn run_with(&mut self, content: &[u8], resources: &Dict, depth: usize) {
         let base_depth = self.stack.len();
-        for op in ContentParser::new(content) {
+        let mut parser = ContentParser::new(content);
+        loop {
+            let start = parser.position();
+            let Some(op) = parser.next() else { break };
             self.operations += 1;
             if self.operations > MAX_OPERATIONS {
                 self.warn("too many operators; stopped drawing");
                 break;
             }
-            self.operation(&op, resources, depth);
+            if depth == 0 && self.page_items.is_some() {
+                self.record_page_item(&op, resources, start..parser.position());
+            } else {
+                self.operation(&op, resources, depth);
+            }
         }
         // Unbalanced q inside a stream must not leak out of it.
         while self.stack.len() > base_depth {
             if let Some(gs) = self.stack.pop() {
                 self.gs = gs;
             }
+        }
+    }
+
+    fn record_page_item(&mut self, op: &Operation, resources: &Dict, span: std::ops::Range<usize>) {
+        let ctm = self.gs.ctm;
+        let quotation = matches!(op.operator, b"'" | b"\"");
+        let start = if quotation {
+            Transform::translate(0.0, -self.gs.text.leading).then(&self.tlm)
+        } else {
+            self.tm
+        };
+        let path = match op.operator {
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
+                if self.path.is_empty() {
+                    self.page_path_start = Some(span.start);
+                }
+                None
+            }
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*"
+                if self.pending_clip.is_none() =>
+            {
+                self.page_path_start.take().and_then(|from| {
+                    // In this pass paint only consumes the path. The edit
+                    // wraps its full construction and paint together.
+                    let path = self.path.finish().transform(&ctm);
+                    let (min, max) = path.bounds()?;
+                    let pad = if matches!(op.operator, b"f" | b"F" | b"f*") {
+                        0.0
+                    } else {
+                        (self.gs.stroke.width * ctm.max_scale() / 2.0).max(0.5)
+                    };
+                    let margin = Point::new(pad, pad);
+                    PageItem::placed(from..span.end, ctm, min - margin, max + margin, min)
+                })
+            }
+            _ => {
+                self.page_path_start = None;
+                None
+            }
+        };
+        self.operation(op, resources, 0);
+        let glyphs = self.text.as_ref().unwrap();
+        let item = match op.operator {
+            b"Tj" | b"TJ" | b"'" | b"\"" if !glyphs.is_empty() => {
+                let t = &self.gs.text;
+                start.invert().and_then(|inverse| {
+                    let font = t.font.clone()?;
+                    let font_name = t.font_name.clone()?;
+                    if font.is_vertical() || font.is_type3() || t.render >= 3 {
+                        return None;
+                    }
+                    let advance = inverse.apply(Point::new(self.tm.e, self.tm.f)).x;
+                    PageItem::text(
+                        span,
+                        ctm,
+                        glyphs,
+                        TextRun {
+                            font,
+                            font_name,
+                            advance,
+                            size: t.size,
+                            scale: t.scale,
+                            text_to_page: start.then(&ctm),
+                            rise: t.rise,
+                            char_spacing: t.char_spacing,
+                            word_spacing: t.word_spacing,
+                            prefix: match op.operator {
+                                b"'" => "T* ".into(),
+                                b"\"" => format!(
+                                    "{} Tw {} Tc T* ",
+                                    Object::Real(t.word_spacing),
+                                    Object::Real(t.char_spacing)
+                                ),
+                                _ => String::new(),
+                            },
+                            original: match op.operator {
+                                b"TJ" => format!("{} TJ", op.operands.first()?),
+                                _ => format!("{} Tj", op.operands.last()?),
+                            },
+                        },
+                    )
+                })
+            }
+            b"BI" if op.inline_image.is_some() => PageItem::image(span, ctm),
+            b"Do" => op
+                .operands
+                .first()
+                .and_then(Object::as_name)
+                .and_then(|name| {
+                    let (Object::Stream(stream), _) = self.lookup(resources, b"XObject", name)?
+                    else {
+                        return None;
+                    };
+                    match stream.dict.get(b"Subtype")?.as_name()?.as_bytes() {
+                        b"Image" => PageItem::image(span, ctm),
+                        b"Form" => {
+                            let (matrix, bbox) = self.form_geometry(&stream);
+                            let (min, max) = bbox?.bounds()?;
+                            PageItem::placed(
+                                span,
+                                ctm,
+                                min,
+                                max,
+                                matrix.then(&ctm).apply(Point::new(0., 0.)),
+                            )
+                        }
+                        _ => None,
+                    }
+                }),
+            _ => path,
+        };
+        self.text.as_mut().unwrap().clear();
+        if let Some(item) = item {
+            self.page_items.as_mut().unwrap().push(item);
         }
     }
 
@@ -708,6 +849,7 @@ impl<'a> Interpreter<'a> {
                     o.get(1).and_then(Object::as_f64),
                 ) {
                     self.gs.text.font = self.font(name, resources);
+                    self.gs.text.font_name = Some(name.clone());
                     self.gs.text.size = size;
                 }
             }

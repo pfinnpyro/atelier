@@ -197,6 +197,7 @@ impl Viewer {
         self.scan_cleanup = None;
         self.compare = None;
         self.canvas_tools = None;
+        self.content_editor = Default::default();
         self.redaction = None;
         self.navigation = None;
         self.selecting = false;

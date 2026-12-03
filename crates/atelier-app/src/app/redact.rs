@@ -463,6 +463,7 @@ impl Viewer {
         self.geometry = Default::default();
         self.compare = None;
         self.canvas_tools = None;
+        self.content_editor = Default::default();
         self.close_detect();
         self.selection = None;
         self.selecting = false;

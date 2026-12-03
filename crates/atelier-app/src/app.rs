@@ -38,6 +38,7 @@ mod mac;
 mod menu;
 mod navigation;
 mod organize;
+mod page_content;
 mod pages;
 mod print;
 mod profiles;
@@ -300,6 +301,7 @@ pub struct Viewer {
     zoom_expanded: bool,
     zoom_pressed_at: Option<f64>,
     canvas_tools: Option<CanvasTools>,
+    content_editor: page_content::ContentEditor,
     /// The open files in tab order; the one in front is `None`, its state
     /// being the viewer's own. Empty when no file is open.
     tabs: Vec<Option<tabs::Parked>>,
@@ -514,6 +516,7 @@ impl Viewer {
             zoom_expanded: false,
             zoom_pressed_at: None,
             canvas_tools: None,
+            content_editor: Default::default(),
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
             reopening: HashMap::new(),
@@ -792,6 +795,7 @@ impl Viewer {
         self.inspector.reset();
         self.sidebar.reset();
         self.canvas_tools = None;
+        self.content_editor = Default::default();
         self.compare = None;
         self.colors.reset();
         self.update_title();
@@ -1843,6 +1847,10 @@ impl Viewer {
         self.close_detect();
         self.compare = None;
         self.canvas_tools = (self.canvas_tools != Some(mode)).then_some(mode);
+        self.content_editor = Default::default();
+        if self.canvas_tools == Some(CanvasTools::Edit) && !self.can_edit_project() {
+            self.start_content_editor();
+        }
         if self.canvas_tools.is_some() && self.organize.grid {
             self.toggle_page_grid();
         }
@@ -2750,6 +2758,9 @@ impl Viewer {
         {
             return;
         }
+        if self.content_editor_pointer(ui, response, origin) {
+            return;
+        }
         if self.box_pointer(ui, response, origin) || self.annot_pointer(ui, response, at) {
             return;
         }
@@ -2954,6 +2965,7 @@ impl Viewer {
         self.download_progress(&ctx);
         self.pad_window(&ctx);
         self.annotation_box_window(&ctx);
+        self.content_edit_window(&ctx);
         self.geometry_text_window(&ctx);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);

@@ -121,7 +121,9 @@ impl Viewer {
                         let mut picked = None;
                         match mode {
                             CanvasTools::Edit => {
-                                if self.command_enabled(C::EditPdfCanvas)
+                                if self.content_editor.active {
+                                    self.content_edit_status(ui);
+                                } else if self.command_enabled(C::EditPdfCanvas)
                                     && ui.button("Edit text & layout").clicked()
                                 {
                                     picked = Some(C::EditPdfCanvas);
