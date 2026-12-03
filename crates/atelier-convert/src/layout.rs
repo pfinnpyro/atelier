@@ -1100,6 +1100,9 @@ struct Open {
     section: usize,
     first: bool,
     number: usize,
+    /// Left blank so the next section starts on an odd or even page: no
+    /// header or footer, as Word prints it.
+    filler: bool,
 }
 
 struct Pager<'a, 'b> {
@@ -1173,6 +1176,7 @@ impl Pager<'_, '_> {
             section: self.now.section,
             first: false,
             number: self.now.number + 1,
+            filler: false,
         };
         self.done.push(std::mem::replace(&mut self.now, next));
         self.column = 0;
@@ -1374,6 +1378,7 @@ fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String
             section: 0,
             first: true,
             number: start,
+            filler: false,
         },
         column: 0,
         top: 0.0,
@@ -1412,6 +1417,19 @@ fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String
                 pager.now.number = n;
                 pager.l.page = n;
             }
+            // Advance past a blank page when the next number has the wrong parity.
+            let n = pager.now.number;
+            let wrong = match s.parity {
+                Parity::Any => false,
+                Parity::Odd => n % 2 == 0,
+                Parity::Even => n % 2 == 1,
+            };
+            if i > 0 && wrong {
+                pager.now.filler = true;
+                pager.next_page()?;
+                pager.now.first = true;
+                pager.l.page = pager.now.number;
+            }
             pager.top = pager.body_top();
             pager.y = pager.top;
             pager.lowest = pager.top;
@@ -1445,6 +1463,14 @@ fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String
     let mut pages = Vec::new();
     for open in done {
         let s = &doc.sections[open.section];
+        if open.filler {
+            pages.push(Page {
+                width: s.width,
+                height: s.height,
+                ops: Vec::new(),
+            });
+            continue;
+        }
         let width = (s.width - s.margin[1] - s.margin[3]).max(20.0);
         let mut ops = Vec::new();
         l.page = open.number;

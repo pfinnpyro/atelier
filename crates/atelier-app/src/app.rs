@@ -41,6 +41,7 @@ mod organize;
 mod pages;
 mod print;
 mod profiles;
+mod proof;
 mod protect;
 #[cfg(test)]
 mod quality_tests;
@@ -2502,7 +2503,7 @@ impl Viewer {
             0.0,
             ui.visuals().panel_fill,
         );
-        let print_page = self.print_preview_page();
+        let mut print_pages = self.print_preview_pages();
         let Some(o) = &mut self.open else { return };
         o.tiles.next_frame();
         let zoom = o.layout.zoom();
@@ -2746,22 +2747,21 @@ impl Viewer {
             }
         }
         // Page pictures for the sidebar and the print preview.
-        let preview = print_page.filter(|p| !o.thumbs.contains_key(p) || o.thumb_stale.contains(p));
-        if self.settings.sidebar || preview.is_some() {
-            let sidebar = if self.settings.sidebar {
-                &self.sidebar.wanted[..]
-            } else {
-                &[]
-            };
-            for &page in preview.iter().chain(sidebar) {
-                if let Some(g) = o.layout.geom(page) {
-                    jobs.push(Job::Thumb {
-                        doc: o.doc.clone(),
-                        generation: o.page_generation(page),
-                        page,
-                        scale: sidebar::thumb_scale(g.size(), f64::from(ppp)),
-                    });
-                }
+        let sidebar = if self.settings.sidebar {
+            &self.sidebar.wanted[..]
+        } else {
+            &[]
+        };
+        print_pages.retain(|p| !o.thumbs.contains_key(p) || o.thumb_stale.contains(p));
+        let sidebar = sidebar.iter().filter(|p| !print_pages.contains(p));
+        for &page in print_pages.iter().chain(sidebar) {
+            if let Some(g) = o.layout.geom(page) {
+                jobs.push(Job::Thumb {
+                    doc: o.doc.clone(),
+                    generation: o.page_generation(page),
+                    page,
+                    scale: sidebar::thumb_scale(g.size(), f64::from(ppp)),
+                });
             }
         }
         if !settling {

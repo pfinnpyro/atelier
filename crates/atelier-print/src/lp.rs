@@ -5,7 +5,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 
-use crate::{Duplex, Options, Orientation, Paper, Printer, Sizing, Source, ranges};
+use crate::{Duplex, Options, Order, Orientation, Paper, Printer, Sizing, Source, ranges};
 
 pub fn printers() -> Vec<Printer> {
     let default = Command::new("lpstat")
@@ -67,7 +67,12 @@ pub fn args(options: &Options, title: &str) -> Vec<String> {
         Orientation::Portrait => opt("orientation-requested=3"),
         Orientation::Landscape => opt("orientation-requested=4"),
     }
-    if !options.color {
+    // Colour is asked for outright, not left to the queue's default,
+    // which is often black and white.
+    if options.color {
+        opt("print-color-mode=color");
+        opt("ColorModel=RGB");
+    } else {
         opt("print-color-mode=monochrome");
         opt("ColorModel=Gray");
     }
@@ -85,6 +90,23 @@ pub fn args(options: &Options, title: &str) -> Vec<String> {
         Duplex::LongEdge => "sides=two-sided-long-edge",
         Duplex::ShortEdge => "sides=two-sided-short-edge",
     });
+    // CUPS puts several pages on a side itself, in the same orders.
+    let adv = &options.advanced;
+    if adv.per_sheet > 1 {
+        opt(&format!("number-up={}", adv.per_sheet));
+        opt(match adv.order {
+            Order::Across => "number-up-layout=lrtb",
+            Order::AcrossBack => "number-up-layout=rltb",
+            Order::Down => "number-up-layout=tblr",
+            Order::DownBack => "number-up-layout=tbrl",
+        });
+        if adv.borders {
+            opt("page-border=single");
+        }
+    }
+    if adv.reverse {
+        opt("outputorder=reverse");
+    }
     a
 }
 
@@ -137,6 +159,7 @@ mod tests {
             sizing: Sizing::Custom(80.0),
             duplex: Duplex::LongEdge,
             pages: vec![0, 1, 2, 5],
+            advanced: crate::Advanced::default(),
         };
         let a = args(&o, "Report").join(" ");
         assert_eq!(
@@ -145,5 +168,16 @@ mod tests {
              -o print-color-mode=monochrome -o ColorModel=Gray -o print-scaling=none \
              -o scaling=80 -o sides=two-sided-long-edge"
         );
+        let mut o = o;
+        o.color = true;
+        o.advanced.per_sheet = 4;
+        o.advanced.order = Order::Down;
+        o.advanced.borders = true;
+        o.advanced.reverse = true;
+        let a = args(&o, "Report").join(" ");
+        assert!(a.contains("-o print-color-mode=color -o ColorModel=RGB"));
+        assert!(a.ends_with(
+            "-o number-up=4 -o number-up-layout=tblr -o page-border=single -o outputorder=reverse"
+        ));
     }
 }

@@ -1403,7 +1403,13 @@ impl<'a> Reader<'a> {
                 self.doc.warn("Columns of different widths are made equal.");
             }
         }
-        s.continuous = n.val("type") == Some("continuous");
+        let kind = n.val("type");
+        s.continuous = kind == Some("continuous");
+        s.parity = match kind {
+            Some("oddPage") => Parity::Odd,
+            Some("evenPage") => Parity::Even,
+            _ => Parity::Any,
+        };
         s.title_page = n.child("titlePg").is_some_and(on);
         s.first_number = n
             .child("pgNumType")

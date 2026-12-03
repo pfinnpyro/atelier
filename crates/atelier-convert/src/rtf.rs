@@ -703,10 +703,22 @@ impl Reader<'_> {
             "cols" => self.section.columns = v.clamp(1, 45) as usize,
             "colsx" => self.section.column_gap = tw.max(0.0),
             "sbknone" => self.section.continuous = true,
-            "sbkpage" | "sbkodd" | "sbkeven" => self.section.continuous = false,
+            "sbkpage" => {
+                self.section.continuous = false;
+                self.section.parity = Parity::Any;
+            }
+            "sbkodd" => {
+                self.section.continuous = false;
+                self.section.parity = Parity::Odd;
+            }
+            "sbkeven" => {
+                self.section.continuous = false;
+                self.section.parity = Parity::Even;
+            }
             "sectd" => {
                 self.section.columns = 1;
                 self.section.continuous = false;
+                self.section.parity = Parity::Any;
                 self.section.title_page = false;
             }
             "sect" => self.end_section(),

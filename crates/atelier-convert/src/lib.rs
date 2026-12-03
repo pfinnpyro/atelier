@@ -301,6 +301,22 @@ mod tests {
     }
 
     #[test]
+    fn odd_and_even_page_breaks_leave_blank_pages() {
+        let pages = |rtf: &str| to_pdf(rtf.as_bytes()).unwrap().pages;
+        // A plain page break: the second section is page 2.
+        assert_eq!(pages(r"{\rtf1 One\sect\sectd\sbkpage Two\par}"), 2);
+        // An odd page break after page 1 leaves page 2 blank.
+        assert_eq!(pages(r"{\rtf1 One\sect\sectd\sbkodd Two\par}"), 3);
+        // An even page break after page 1 needs none.
+        assert_eq!(pages(r"{\rtf1 One\sect\sectd\sbkeven Two\par}"), 2);
+        // Numbering restarted at 1: already odd, so nothing is added.
+        assert_eq!(
+            pages(r"{\rtf1 One\sect\sectd\sbkodd\pgnrestart\pgnstarts1 Two\par}"),
+            2
+        );
+    }
+
+    #[test]
     fn names_the_pdf() {
         assert_eq!(
             pdf_name(Path::new("x/q3.final.docx")),

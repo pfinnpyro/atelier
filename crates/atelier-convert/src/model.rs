@@ -245,6 +245,17 @@ pub struct Banner {
     pub blocks: Vec<Block>,
 }
 
+/// Which page a section that starts on a new page starts on. Word leaves
+/// a blank page where it must, so that, printed on both sides, a chapter
+/// still opens on a right-hand page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Parity {
+    #[default]
+    Any,
+    Odd,
+    Even,
+}
+
 #[derive(Clone, Debug)]
 pub struct Section {
     pub width: f64,
@@ -257,6 +268,8 @@ pub struct Section {
     pub column_gap: f64,
     /// Starts on the current page rather than a new one.
     pub continuous: bool,
+    /// Odd or even page breaks: the page number the section starts on.
+    pub parity: Parity,
     pub title_page: bool,
     pub first_number: Option<usize>,
     /// Default, first page, even pages.
@@ -276,6 +289,7 @@ impl Default for Section {
             columns: 1,
             column_gap: 36.0,
             continuous: false,
+            parity: Parity::Any,
             title_page: false,
             first_number: None,
             headers: [None, None, None],

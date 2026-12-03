@@ -1114,7 +1114,14 @@ impl Reader {
                 0xb017 => s.header_at = tw,
                 0xb018 => s.footer_at = tw,
                 0x300a => s.title_page = b != 0,
-                0x3009 => s.continuous = b == 0,
+                0x3009 => {
+                    s.continuous = b == 0;
+                    s.parity = match b {
+                        3 => Parity::Even,
+                        4 => Parity::Odd,
+                        _ => Parity::Any,
+                    };
+                }
                 0x500b => s.columns = usize::from(u16le(v, 0).unwrap_or(0)).min(44) + 1,
                 0x900c => s.column_gap = tw.max(0.0),
                 0x3011 => restart = b != 0,
