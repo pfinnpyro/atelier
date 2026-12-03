@@ -131,6 +131,20 @@ pub fn png_pdf_on_page(
     height: f64,
     area: [f64; 4],
 ) -> Result<Pdf, String> {
+    png_pdf_with_title(data, width, height, area, "")
+}
+
+/// Places a PNG on a page and sets its document title.
+pub fn png_pdf_with_title(
+    data: &[u8],
+    width: f64,
+    height: f64,
+    area: [f64; 4],
+    title: &str,
+) -> Result<Pdf, String> {
+    if title.len() > 4096 {
+        return Err("PNG document title is too long".into());
+    }
     if !data.starts_with(b"\x89PNG\r\n\x1a\n")
         || ![width, height]
             .into_iter()
@@ -171,6 +185,7 @@ pub fn png_pdf_on_page(
         ..Default::default()
     };
     let pdf = write(Doc {
+        title: title.to_owned(),
         sections: vec![section],
         ..Default::default()
     })?;

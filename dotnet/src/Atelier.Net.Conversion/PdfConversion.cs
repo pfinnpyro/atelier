@@ -28,14 +28,22 @@ public static unsafe class PdfConversion
 
     /// <summary>Places a transparent PNG inside a page, with all dimensions in top-left points.</summary>
     public static PdfConversionResult FromPng(ReadOnlySpan<byte> png, double pageWidth, double pageHeight,
-        double x, double y, double imageWidth, double imageHeight)
+        double x, double y, double imageWidth, double imageHeight) =>
+        FromPng(png, pageWidth, pageHeight, x, y, imageWidth, imageHeight, "");
+
+    /// <summary>Places a transparent PNG and writes a PDF document title.</summary>
+    public static PdfConversionResult FromPng(ReadOnlySpan<byte> png, double pageWidth, double pageHeight,
+        double x, double y, double imageWidth, double imageHeight, string title)
     {
+        ArgumentNullException.ThrowIfNull(title);
         var placement = new AtelierClip { x = x, y = y, width = imageWidth, height = imageHeight };
+        var name = Encoding.UTF8.GetBytes(title);
         fixed (byte* input = png)
+        fixed (byte* titleBytes = name)
         {
             AtelierBytes pdf = default;
-            var status = NativeMethods.atelier_convert_positioned_png(
-                input, (nuint)png.Length, pageWidth, pageHeight, placement, &pdf);
+            var status = NativeMethods.atelier_convert_titled_png(
+                input, (nuint)png.Length, pageWidth, pageHeight, placement, titleBytes, (nuint)name.Length, &pdf);
             return new PdfConversionResult(Native.TakeBytes(status, pdf), 1, Array.Empty<string>());
         }
     }

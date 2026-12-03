@@ -4,7 +4,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IsAotCompatible>true</IsAotCompatible>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <Authors>pfinnpyro</Authors>
     <Description>Atelier PDF Conversion APIs for .NET.</Description>
   </PropertyGroup>

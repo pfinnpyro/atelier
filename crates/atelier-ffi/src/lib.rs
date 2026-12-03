@@ -518,6 +518,37 @@ pub unsafe extern "C" fn atelier_convert_positioned_png(
     placement: AtelierClip,
     out: *mut AtelierBytes,
 ) -> AtelierStatus {
+    // SAFETY: forwarded from the caller. Null and zero indicate an empty title.
+    unsafe {
+        atelier_convert_titled_png(
+            data,
+            len,
+            width,
+            height,
+            placement,
+            std::ptr::null(),
+            0,
+            out,
+        )
+    }
+}
+
+/// Converts a positioned PNG and sets its PDF title.
+///
+/// # Safety
+/// Inputs are readable for their lengths. Output is null or writable.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn atelier_convert_titled_png(
+    data: *const u8,
+    len: usize,
+    width: f64,
+    height: f64,
+    placement: AtelierClip,
+    title: *const u8,
+    title_len: usize,
+    out: *mut AtelierBytes,
+) -> AtelierStatus {
     guard(|| {
         if len > 512 << 20 {
             return Err((AtelierStatus::TooLarge, "image input is too large".into()));
@@ -525,10 +556,80 @@ pub unsafe extern "C" fn atelier_convert_positioned_png(
         // SAFETY: forwarded from the caller.
         let bytes = unsafe { input(data, len) }?;
         let area = [placement.x, placement.y, placement.width, placement.height];
-        let pdf = atelier_convert::png_pdf_on_page(bytes, width, height, area)
+        // SAFETY: forwarded from the caller.
+        let title = utf8(unsafe { input(title, title_len) }?)?;
+        let pdf = atelier_convert::png_pdf_with_title(bytes, width, height, area, title)
             .map_err(|e| (AtelierStatus::ConversionFailed, e))?;
         // SAFETY: forwarded from the caller.
         unsafe { bytes_out(out, pdf.bytes) }
+    })
+}
+
+/// Creates one positioned drawing page from UTF-8 JSON.
+///
+/// # Safety
+/// Input is readable for its length. Output is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_draw_pdf(
+    data: *const u8,
+    len: usize,
+    out: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if len > 4 << 20 {
+            return invalid("drawing input exceeds 4 MiB");
+        }
+        // SAFETY: forwarded from the caller.
+        let data = unsafe { input(data, len) }?;
+        let drawing = serde_json::from_slice(data)
+            .map_err(|e| (AtelierStatus::InvalidArgument, e.to_string()))?;
+        let bytes =
+            atelier_convert::drawing_pdf(drawing).map_err(|e| (AtelierStatus::LayoutFailed, e))?;
+        // SAFETY: forwarded from the caller.
+        unsafe { bytes_out(out, bytes) }
+    })
+}
+
+/// Applies positioned review drawings and an optional manifest, returning a new document.
+///
+/// # Safety
+/// Handles are live or null. Input is readable for its length. Output is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_apply_review(
+    doc: *const AtelierDocument,
+    data: *const u8,
+    len: usize,
+    manifest: *const AtelierDocument,
+    out: *mut *mut AtelierDocument,
+) -> AtelierStatus {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { write(out, std::ptr::null_mut()) }?;
+        if len > 4 << 20 {
+            return invalid("review instructions exceed 4 MiB");
+        }
+        // SAFETY: forwarded from the caller.
+        let doc = unsafe { document(doc) }?;
+        let manifest = if manifest.is_null() {
+            None
+        } else {
+            // SAFETY: the caller supplies a live handle.
+            Some(unsafe { document(manifest) }?.clone())
+        };
+        // SAFETY: forwarded from the caller.
+        let data = unsafe { input(data, len) }?;
+        let pages = serde_json::from_slice(data)
+            .map_err(|e| (AtelierStatus::InvalidArgument, e.to_string()))?;
+        let drawings = atelier_convert::review_drawings(pages)
+            .map_err(|e| (AtelierStatus::LayoutFailed, e))?;
+        let edited = atelier_form::apply_review(doc, &drawings, manifest).map_err(engine_error)?;
+        // SAFETY: the output was checked above.
+        unsafe {
+            write(
+                out,
+                Box::into_raw(Box::new(AtelierDocument { doc: edited })),
+            )
+        }
     })
 }
 

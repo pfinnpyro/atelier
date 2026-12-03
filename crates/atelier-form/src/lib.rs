@@ -38,7 +38,7 @@ pub use detect::{
 pub use fill::FillWarning;
 pub use navigation::{PageNumberStyle, page_labels};
 pub use new_field::{CheckMark, NewField, NewFieldKind};
-pub use pages::PageSlot;
+pub use pages::{PageSlot, apply_review};
 pub use profile::{
     DatePart, Entry, EntryKind, NamePart, Planned, Profile, Skipped, Standard, Want, field_label,
     parse_date, plan, search, wipe_string,
