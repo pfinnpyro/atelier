@@ -96,7 +96,13 @@ pub(super) fn toolbar_button(
     selected: bool,
 ) -> Response {
     ui.add_enabled(enabled, |ui: &mut egui::Ui| {
-        let width = content_width(ui, label, display);
+        let width = if display == ButtonDisplay::IconOnly
+            && ui.layout().main_dir() == egui::Direction::TopDown
+        {
+            57.0 // The collapsed split button's 32-point main control plus its 25-point menu.
+        } else {
+            content_width(ui, label, display)
+        };
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), egui::Sense::hover());
         let response = response(ui, rect, ui.auto_id_with(label), label);
         response.widget_info(|| {
@@ -115,7 +121,11 @@ pub(super) fn toolbar_button(
             Stroke::new(1.0, visuals.bg_stroke.color),
             egui::StrokeKind::Inside,
         );
-        content(ui, rect, label, kind, display, visuals.text_color());
+        if display == ButtonDisplay::IconOnly {
+            icon(ui, rect, kind, visuals.text_color());
+        } else {
+            content(ui, rect, label, kind, display, visuals.text_color());
+        }
         response.on_hover_text(label)
     })
 }

@@ -279,7 +279,7 @@ impl Viewer {
             "Save As reads {}",
             crate::commands::shortcut_text("Mod+Shift+S", s.shortcut_glyphs)
         ));
-        ui.checkbox(&mut s.tool_labels, "Show tools sidebar labels");
+        ui.checkbox(&mut s.sidebar, "Expand tools and page navigation");
     }
 
     fn forms_settings(&mut self, ui: &mut egui::Ui) {

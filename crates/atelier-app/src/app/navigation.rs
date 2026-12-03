@@ -14,10 +14,21 @@ pub(super) struct Navigation {
     bookmark_page: usize,
     title: String,
     bookmark: Option<usize>,
+    section: Option<bool>,
 }
 
 impl Viewer {
     pub(super) fn open_navigation(&mut self) {
+        let current = self.current_page();
+        self.open_page_navigation(current, current, None);
+    }
+
+    pub(super) fn open_page_navigation(
+        &mut self,
+        first: usize,
+        last: usize,
+        section: Option<bool>,
+    ) {
         let Some(open) = &self.open else {
             return;
         };
@@ -25,16 +36,26 @@ impl Viewer {
             self.error = Some(error.to_string());
             return;
         }
-        let current = (self.current_page() + 1).max(1);
+        let bookmark = if section == Some(false) {
+            atelier_view::bookmarks(&open.doc)
+                .into_iter()
+                .enumerate()
+                .find(|(_, item)| item.page == Some(first))
+        } else {
+            None
+        };
         self.navigation = Some(Navigation {
-            start: current,
-            end: current,
+            start: first + 1,
+            end: last + 1,
             first_number: 1,
             prefix: String::new(),
             style: PageNumberStyle::Decimal,
-            bookmark_page: current,
-            title: String::new(),
-            bookmark: None,
+            bookmark_page: first + 1,
+            title: bookmark
+                .as_ref()
+                .map_or_else(String::new, |(_, item)| item.title.clone()),
+            bookmark: bookmark.map(|(index, _)| index),
+            section,
         });
     }
 
@@ -50,10 +71,15 @@ impl Viewer {
         let mut shown = true;
         let mut label_pages = false;
         let mut apply_bookmark = false;
-        egui::Window::new("Page Labels and Bookmarks")
-            .default_width(460.0)
-            .open(&mut shown)
-            .show(ctx, |ui| {
+        egui::Window::new(match navigation.section {
+            Some(true) => "Page Labels",
+            Some(false) => "Bookmarks",
+            None => "Page Labels and Bookmarks",
+        })
+        .default_width(460.0)
+        .open(&mut shown)
+        .show(ctx, |ui| {
+            if navigation.section != Some(false) {
                 ui.heading("Page labels");
                 ui.horizontal_wrapped(|ui| {
                     ui.label("First page");
@@ -98,7 +124,11 @@ impl Viewer {
                         egui::Button::new("Apply page labels"),
                     )
                     .clicked();
-                ui.separator();
+            }
+            if navigation.section != Some(true) {
+                if navigation.section.is_none() {
+                    ui.separator();
+                }
                 ui.heading("Bookmarks");
                 let picked = navigation.bookmark.and_then(|i| bookmarks.get(i));
                 egui::ComboBox::from_id_salt("edit-bookmark")
@@ -147,7 +177,8 @@ impl Viewer {
                         }),
                     )
                     .clicked();
-            });
+            }
+        });
         if label_pages || apply_bookmark {
             self.finish_editing(true);
             let open = self.open.as_mut().unwrap();

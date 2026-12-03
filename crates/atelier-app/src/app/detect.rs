@@ -986,7 +986,7 @@ impl Viewer {
         }
     }
 
-    /// The bar along the bottom while suggestions are reviewed.
+    /// Controls shown over the canvas while suggestions are reviewed.
     pub(super) fn fields_bar(&mut self, ui: &mut egui::Ui) {
         if !self.reviewing_fields() {
             return;
@@ -1011,7 +1011,7 @@ impl Viewer {
             .unwrap_or_default();
         }
         let mut ask = None;
-        egui::Panel::bottom("fields-tool").show(ui, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let n = s.items.len();
                 let here = s.items.iter().filter(|i| i.page == page).count();
@@ -1500,7 +1500,6 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    viewer.fields_bar(ui);
                     let (rect, response) = ui.allocate_exact_size(
                         Vec2::new(800.0, 600.0),
                         egui::Sense::click_and_drag(),
@@ -1508,6 +1507,7 @@ mod tests {
                     origin = rect.min;
                     viewer.draw_suggestions(ui, rect.min);
                     viewer.detect_pointer(ui, &response, rect.min);
+                    viewer.canvas_overlays(&ctx, rect);
                 },
             );
             output.textures_delta.clear();
