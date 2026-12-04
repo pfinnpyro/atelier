@@ -85,6 +85,18 @@ impl Inspector {
 }
 
 impl Viewer {
+    pub(super) fn open_inspector_encryption(&mut self) {
+        let Some(doc) = self.open.as_ref().map(|open| open.doc.clone()) else {
+            return;
+        };
+        self.begin_inspector_security(&doc);
+        self.inspector.tab = Tab::Encryption;
+        self.inspector.open = true;
+        if self.annotate.comments_open {
+            self.annotate.toggle_comments();
+        }
+    }
+
     pub(super) fn inspector_panel(&mut self, ui: &mut egui::Ui) {
         let Some(o) = &self.open else { return };
         let doc = o.doc.clone();
@@ -98,77 +110,71 @@ impl Viewer {
             insp.made_for = Some(generation);
         }
         let mut jump_to_field = None;
-        egui::Panel::right("inspector")
-            .resizable(true)
-            .default_size(400.0)
-            .size_range(super::controls::sidebar_width(ui, 150.0))
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    let s = self.open.as_ref().map(|o| &o.safety);
-                    let actions = s.map_or(0, |s| s.actions.len());
-                    let scripts = s.map_or(0, |s| {
-                        s.actions.iter().filter(|a| a.is_javascript()).count()
-                            + s.xfa.as_ref().map_or(0, |x| x.scripts.len())
-                    });
-                    let files = s.map_or(0, |s| s.files.len());
-                    let actions_label = if scripts > 0 {
-                        format!("Actions ({scripts} scripts)")
-                    } else {
-                        format!("Actions ({actions})")
-                    };
-                    let files_label = format!("Files ({files})");
-                    for (tab, label) in [
-                        (Tab::Overview, "Overview".to_string()),
-                        (Tab::Objects, "Objects".to_string()),
-                        (Tab::Fields, "Fields".to_string()),
-                        (Tab::Actions, actions_label),
-                        (Tab::Files, files_label),
-                    ] {
-                        if ui
-                            .selectable_label(self.inspector.tab == tab, label)
-                            .clicked()
-                        {
-                            if self.inspector.tab == Tab::Encryption {
-                                self.begin_inspector_security(&doc);
-                            }
-                            self.inspector.tab = tab;
-                        }
-                    }
-                });
-                ui.separator();
-                match self.inspector.tab {
-                    Tab::Overview => {
-                        let (security, metadata) = overview_tab(ui, &doc, &mut self.inspector);
-                        if let Some(changes) = metadata
-                            && self.apply_metadata(changes)
-                        {
-                            self.inspector.metadata = None;
-                        }
-                        if security {
-                            self.begin_inspector_security(&doc);
-                            self.inspector.tab = Tab::Encryption;
-                        }
-                    }
-                    Tab::Encryption => {
-                        if ui.button("← Overview").clicked() {
-                            self.begin_inspector_security(&doc);
-                            self.inspector.tab = Tab::Overview;
-                        }
-                        ui.heading("Encryption and permissions");
-                        egui::ScrollArea::vertical()
-                            .id_salt("inspector-encryption")
-                            .show(ui, |ui| self.inspector_security(ui, doc.is_encrypted()));
-                    }
-                    Tab::Objects => objects_tab(ui, &doc, &mut self.inspector),
-                    Tab::Fields => jump_to_field = self.fields_tab(ui),
-                    Tab::Actions => {
-                        self.form_scripts_ui(ui);
-                        self.actions_tab(ui);
-                    }
-                    Tab::Files => self.files_tab(ui),
-                }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let s = self.open.as_ref().map(|o| &o.safety);
+            let actions = s.map_or(0, |s| s.actions.len());
+            let scripts = s.map_or(0, |s| {
+                s.actions.iter().filter(|a| a.is_javascript()).count()
+                    + s.xfa.as_ref().map_or(0, |x| x.scripts.len())
             });
+            let files = s.map_or(0, |s| s.files.len());
+            let actions_label = if scripts > 0 {
+                format!("Actions ({scripts} scripts)")
+            } else {
+                format!("Actions ({actions})")
+            };
+            let files_label = format!("Files ({files})");
+            for (tab, label) in [
+                (Tab::Overview, "Overview".to_string()),
+                (Tab::Objects, "Objects".to_string()),
+                (Tab::Fields, "Fields".to_string()),
+                (Tab::Actions, actions_label),
+                (Tab::Files, files_label),
+            ] {
+                if ui
+                    .selectable_label(self.inspector.tab == tab, label)
+                    .clicked()
+                {
+                    if self.inspector.tab == Tab::Encryption {
+                        self.begin_inspector_security(&doc);
+                    }
+                    self.inspector.tab = tab;
+                }
+            }
+        });
+        ui.separator();
+        match self.inspector.tab {
+            Tab::Overview => {
+                let (security, metadata) = overview_tab(ui, &doc, &mut self.inspector);
+                if let Some(changes) = metadata
+                    && self.apply_metadata(changes)
+                {
+                    self.inspector.metadata = None;
+                }
+                if security {
+                    self.begin_inspector_security(&doc);
+                    self.inspector.tab = Tab::Encryption;
+                }
+            }
+            Tab::Encryption => {
+                if ui.button("← Overview").clicked() {
+                    self.begin_inspector_security(&doc);
+                    self.inspector.tab = Tab::Overview;
+                }
+                ui.heading("Encryption and permissions");
+                egui::ScrollArea::vertical()
+                    .id_salt("inspector-encryption")
+                    .show(ui, |ui| self.inspector_security(ui, doc.is_encrypted()));
+            }
+            Tab::Objects => objects_tab(ui, &doc, &mut self.inspector),
+            Tab::Fields => jump_to_field = self.fields_tab(ui),
+            Tab::Actions => {
+                self.form_scripts_ui(ui);
+                self.actions_tab(ui);
+            }
+            Tab::Files => self.files_tab(ui),
+        }
         if let Some(at) = jump_to_field {
             self.focus_widget(at);
         }
@@ -1208,6 +1214,7 @@ mod tests {
         update.set(reference, Object::Dict(field));
         viewer.open_bytes(update.to_bytes().unwrap(), "Fields.pdf".into(), None);
         viewer.inspector.tab = Tab::Fields;
+        viewer.inspector.open = true;
         let mut draw = |events| {
             let mut remaining = egui::Rect::NOTHING;
             let mut output = ctx.run_ui(
@@ -1220,7 +1227,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    viewer.inspector_panel(ui);
+                    viewer.views_sidebar(ui);
                     remaining = ui.available_rect_before_wrap();
                 },
             );

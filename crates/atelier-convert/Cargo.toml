@@ -11,8 +11,6 @@ serde = { version = "1", features = ["derive"] }
 atelier-filters.workspace = true
 atelier-font.workspace = true
 atelier-syntax.workspace = true
-
-[dev-dependencies]
 atelier-render.workspace = true
 
 [lints]

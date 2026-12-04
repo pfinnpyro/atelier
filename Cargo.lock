@@ -431,6 +431,7 @@ dependencies = [
  "atelier-render",
  "atelier-syntax",
  "atelier-view",
+ "serde_json",
 ]
 
 [[package]]

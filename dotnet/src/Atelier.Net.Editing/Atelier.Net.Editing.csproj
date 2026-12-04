@@ -4,11 +4,12 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IsAotCompatible>true</IsAotCompatible>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <Authors>pfinnpyro</Authors>
     <Description>Atelier PDF Editing APIs for .NET.</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Atelier.Net.Core/Atelier.Net.Core.csproj" />
+    <ProjectReference Include="../Atelier.Net.Drawing/Atelier.Net.Drawing.csproj" />
   </ItemGroup>
 </Project>

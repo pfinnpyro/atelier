@@ -192,9 +192,42 @@ impl Viewer {
                     ui.close();
                 }
             }
-            None => {
-                ui.close();
+            None => {}
+        }
+        let paste_at = match self.menu {
+            Some(MenuTarget::Text { page, at }) => Some((page, at)),
+            Some(MenuTarget::Image { page, point, .. }) => Some((page, point)),
+            _ => None,
+        };
+        if self.canvas_tools == Some(super::CanvasTools::Edit)
+            && self.redaction.is_none()
+            && let Some((page, at)) = paste_at
+            && ui.button("Paste as Text Box").clicked()
+        {
+            if let Some(text) = clipboard_text().filter(|text| !text.trim().is_empty()) {
+                self.paste_annotation_text(page, at, text);
             }
+            ui.close();
+        }
+        let mut picked = None;
+        self.menu_entries(
+            ui,
+            &[
+                crate::commands::Entry::Item(
+                    crate::commands::Command::SelectAll,
+                    "Select All",
+                    "Mod+A",
+                ),
+                crate::commands::Entry::Item(
+                    crate::commands::Command::EditAnnotationGeometry,
+                    "Move or Resize Annotation",
+                    "",
+                ),
+            ],
+            &mut picked,
+        );
+        if let Some(command) = picked {
+            self.run_command(command);
         }
     }
 

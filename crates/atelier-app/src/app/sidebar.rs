@@ -95,6 +95,8 @@ enum PageAction {
     Rotate(Vec<usize>, i32),
     Delete(Vec<usize>),
     Organize(Vec<usize>),
+    Section(usize, usize),
+    Bookmark(usize),
 }
 
 /// The menu for a right click on a page picture. `pages` are the pages it
@@ -127,6 +129,9 @@ fn page_menu(ui: &mut egui::Ui, pages: &[usize], count: usize) -> Option<PageAct
         action = Some(PageAction::Delete(pages.to_vec()));
     }
     ui.separator();
+    if ui.button("Page labels for section…").clicked() {
+        action = Some(PageAction::Section(pages[0], pages[n - 1]));
+    }
     if ui.button("Organize selected pages…").clicked() {
         action = Some(PageAction::Organize(pages.to_vec()));
     }
@@ -165,15 +170,22 @@ impl Viewer {
         if self.open.is_none() {
             return;
         }
+        let mut expanded = self.settings.sidebar;
         egui::Panel::left("sidebar")
-            .resizable(true)
             .default_size(240.0)
-            .size_range(super::controls::sidebar_width(ui, 150.0))
-            .show(ui, |ui| {
+            .size_range(super::controls::sidebar_width(ui, 125.0))
+            .show_collapsible(ui, &mut expanded, |ui| {
                 ui.add_space(4.0);
                 let current = self.current_page();
                 let count = self.open.as_ref().map_or(0, |o| o.layout.page_count());
                 ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(current > 0, egui::Button::new("|‹"))
+                        .on_hover_text("First page")
+                        .clicked()
+                    {
+                        self.go_to_page(0);
+                    }
                     if ui
                         .add_enabled(current > 0, crate::icons::Icon::Left.button())
                         .on_hover_text("Previous page")
@@ -219,6 +231,13 @@ impl Viewer {
                         .clicked()
                     {
                         self.go_to_page(current + 1);
+                    }
+                    if ui
+                        .add_enabled(current + 1 < count, egui::Button::new("›|"))
+                        .on_hover_text("Last page")
+                        .clicked()
+                    {
+                        self.go_to_page(usize::MAX);
                     }
                     if crate::icons::button(
                         ui,
@@ -446,11 +465,9 @@ impl Viewer {
                     } else {
                         row_rect.center().x - row_w / 2.0
                     };
-                    let mut row_hit = Rect::NOTHING;
                     for (&page, size) in row.iter().zip(&sizes) {
                         let rect = Rect::from_min_size(Pos2::new(x, row_rect.min.y), *size);
                         x += size.x;
-                        row_hit = row_hit.union(rect);
                         let p = ui.painter();
                         p.rect_filled(
                             rect.translate(Vec2::new(1.5, 2.0)),
@@ -542,6 +559,34 @@ impl Viewer {
                                 ui.visuals().selection.bg_fill.gamma_multiply(0.25),
                             );
                         }
+                        let label = o
+                            .page_labels
+                            .as_ref()
+                            .and_then(|labels| labels.get(page))
+                            .cloned()
+                            .unwrap_or_else(|| (page + 1).to_string());
+                        ui.painter().text(
+                            Pos2::new(rect.center().x, rect.max.y + 3.0),
+                            egui::Align2::CENTER_TOP,
+                            label,
+                            egui::FontId::proportional(11.0),
+                            ui.visuals().text_color(),
+                        );
+                        let bookmark_rect = Rect::from_min_size(
+                            Pos2::new(rect.right() - 21.0, rect.top() + 2.0),
+                            Vec2::splat(19.0),
+                        );
+                        if ui
+                            .put(
+                                bookmark_rect,
+                                egui::Button::new(crate::icons::Icon::Bookmark.image())
+                                    .image_tint_follows_text_color(true),
+                            )
+                            .on_hover_text("Add or edit bookmark")
+                            .clicked()
+                        {
+                            action = Some(PageAction::Bookmark(page));
+                        }
                         if page == current || resp.hovered() || picked {
                             let stroke = if page == current || picked {
                                 Stroke::new(2.5, ui.visuals().selection.bg_fill)
@@ -552,22 +597,6 @@ impl Viewer {
                                 .rect_stroke(rect, 0.0, stroke, StrokeKind::Outside);
                         }
                     }
-                    let label = match row.as_slice() {
-                        [a, b] => format!("{}–{}", a + 1, b + 1),
-                        [a] => format!("{}", a + 1),
-                        _ => String::new(),
-                    };
-                    ui.painter().text(
-                        Pos2::new(row_hit.center().x, row_hit.max.y + 3.0),
-                        egui::Align2::CENTER_TOP,
-                        label,
-                        egui::FontId::proportional(11.0),
-                        if has_current {
-                            ui.visuals().strong_text_color()
-                        } else {
-                            ui.visuals().weak_text_color()
-                        },
-                    );
                 }
                 if let Some((y, _)) = drop_line {
                     ui.painter().hline(
@@ -603,6 +632,10 @@ impl Viewer {
             }
             Some(PageAction::Rotate(pages, quarters)) => self.rotate_some(&pages, quarters),
             Some(PageAction::Delete(pages)) => self.delete_pages(&pages),
+            Some(PageAction::Section(first, last)) => {
+                self.open_page_navigation(first, last, Some(true))
+            }
+            Some(PageAction::Bookmark(page)) => self.open_page_navigation(page, page, Some(false)),
             Some(PageAction::Organize(pages)) => {
                 self.sidebar.selected = pages.into_iter().collect();
                 self.organize_pages(self.sidebar.selected.clone());

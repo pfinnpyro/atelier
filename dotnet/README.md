@@ -8,14 +8,16 @@ packages or use `Atelier.Net` for all of them.
 | `Atelier.Net.Core` | `Atelier` | Open PDFs, inspect document facts and page geometry |
 | `Atelier.Net.Rendering` | `Atelier.Rendering` | Render pages to bitmaps or caller-owned buffers |
 | `Atelier.Net.Editing` | `Atelier.Editing` | Create blank pages, merge, append, stamp, and draw clipped overlays |
+| `Atelier.Net.Drawing` | `Atelier.Drawing` | Shared contracts for positioned drawing and review |
 | `Atelier.Net.Export` | `Atelier.Export` | Export current PDF bytes to memory, streams, or files |
 | `Atelier.Net.Security` | `Atelier.Security` | Open with passwords, inspect permissions, export with or without encryption |
 | `Atelier.Net.Conversion` | `Atelier.Conversion` | Convert Word-family files and create PDF charts and reports |
 | `Atelier.Net.Intake` | `Atelier.Intake` | Inspect and render uploads in a separate Atelier CLI process |
 
-Rendering, editing, export, security, and conversion each depend only on
-Core, which supplies a single shared native engine. Intake uses a separate
-CLI executable and has no dependency on the managed Core or native DLL.
+Core supplies a single shared native engine for rendering, editing, export,
+security, and conversion. Editing and Intake share the lightweight Drawing
+contracts. Intake uses a separate CLI executable and has no dependency on
+the managed Core or native DLL.
 The Windows x64 build includes the native DLL as a NuGet runtime asset.
 
 ### Render
@@ -63,6 +65,46 @@ page merge. Merge rejects signed inputs and requires explicit unencrypted
 export for encrypted inputs. Append retains the base document's catalog and
 security, with the same limitations for imported pages.
 
+### Draw review marks into page content
+
+```csharp
+using Atelier.Drawing;
+using Atelier.Intake;
+
+var marks = new[]
+{
+    new PdfReviewPage(0, new PdfDrawing(612, 792,
+    [
+        new PdfTextBox([72, 80, 220, 72], "APPROVED\nReviewed by the quality team")
+        {
+            Bold = true,
+            Color = 0x172239,
+            Border = 0x284638,
+            Fill = 0xEDF5EF,
+        },
+    ])),
+};
+
+byte[] result = await intake.ApplyReviewAsync(sourceBytes, marks, manifestBytes, cancellationToken);
+```
+
+Coordinates are in points from the top left of the **displayed crop**, with
+rotation already accounted for. Get the displayed page width and height from
+`InspectReviewPagesAsync` without opening the upload in-process. The commands support measured, selectable text with embedded
+fonts, separate text, border and fill colors, clipped polylines and polygons,
+and positioned PNGs. Text that cannot fit its box is rejected. A source page
+takes one drawing with its commands in painting order. A manifest can contain
+multiple pages. `PdfComposer.Draw` creates a new, precisely sized page using
+the same commands, and `ApplyReview` provides an in-process version for
+trusted documents.
+
+Worker review uses the same intake limits and rejects encrypted sources or
+manifests before decryption. Signed sources and manifests are rejected. The
+source, commands and manifest share the 32 MiB request cap. The worker returns
+completed PDF bytes only when the whole operation succeeds. Wait for success
+before committing a document version and its audit event in the same pyroERP
+transaction. The wrapper has no database or audit side effects.
+
 ### Word conversion and generated reports
 
 ```csharp
@@ -74,7 +116,8 @@ foreach (var warning in converted.Warnings)
     Console.WriteLine(warning);
 
 var chart = PdfConversion.FromPng(File.ReadAllBytes("production.png"),
-    792, 612, x: 36, y: 36, imageWidth: 720, imageHeight: 540);
+    792, 612, x: 36, y: 36, imageWidth: 720, imageHeight: 540,
+    title: "Production KPI chart");
 var report = PdfConversion.FromReport(new PdfReport
 {
     Title = "Shipment",

@@ -127,6 +127,8 @@ pub struct Vector {
 }
 
 pub enum VectorOp {
+    Clip([f64; 4]),
+    Restore,
     Path {
         segs: Vec<Seg>,
         fill: Option<Rgb>,

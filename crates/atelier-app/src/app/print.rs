@@ -173,6 +173,30 @@ impl Viewer {
         d.select_printer(i);
     }
 
+    pub(super) fn quick_print(&mut self) {
+        if self.open.is_none() || self.print.running.is_some() {
+            return;
+        }
+        let printers = atelier_print::printers();
+        let Some(default) = printers.iter().position(|printer| printer.default) else {
+            self.error = Some("Set a default printer to use Quick Print.".into());
+            return;
+        };
+        self.finish_editing(true);
+        let mut quick = PrintDialog {
+            printers,
+            ..PrintDialog::default()
+        };
+        quick.select_printer(default);
+        std::mem::swap(&mut self.print, &mut quick);
+        self.start_print();
+        std::mem::swap(&mut self.print, &mut quick);
+        self.print.running = quick.running;
+        if let Some(error) = quick.error {
+            self.error = Some(error);
+        }
+    }
+
     /// Opens the dialog set to print these pages (indexes from 0), as a
     /// range the person can still change.
     pub(super) fn print_pages(&mut self, pages: &[usize]) {
@@ -202,10 +226,13 @@ impl Viewer {
     }
 
     pub(super) fn print_window(&mut self, ctx: &egui::Context) {
+        self.print_progress(ctx);
         if !self.print.open {
+            if let Some(error) = self.print.error.take() {
+                self.error = Some(error);
+            }
             return;
         }
-        self.print_progress(ctx);
         let mut open = true;
         egui::Window::new("Print")
             .open(&mut open)

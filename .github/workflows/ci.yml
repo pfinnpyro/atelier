@@ -68,7 +68,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: |
+            8.0.x
+            11.0.x
       - run: ./dotnet/build-native.ps1 -IncludeIntake -RequireClean
         shell: pwsh
       - name: C# bindings match the Rust code
@@ -82,6 +84,16 @@ jobs:
           $env:ATELIER_INTAKE_STALL_WORKER = (Resolve-Path target/atelier-stall-worker.exe).Path
           dotnet test dotnet -c Release
       - run: dotnet pack dotnet/Atelier.Net.sln -c Release -o out
+      - name: Smoke test installed Windows x64 packages on .NET 11
+        shell: pwsh
+        run: |
+          $smokePackages = Join-Path $env:RUNNER_TEMP atelier-smoke-packages
+          $smokeOutput = Join-Path $env:RUNNER_TEMP atelier-smoke-publish
+          dotnet restore dotnet/tests/PackSmoke --source (Resolve-Path out).Path --packages $smokePackages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish dotnet/tests/PackSmoke -c Release --no-restore -o $smokeOutput
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet (Join-Path $smokeOutput PackSmoke.dll)
       - uses: actions/upload-artifact@v4
         with:
           name: Atelier.Net-nupkg

@@ -62,6 +62,8 @@ Usage:
   atelier intake [page]                    read a bounded unencrypted PDF from stdin;
                                            print the page count, or render a zero-based page to PNG
   atelier intake-word                      convert bounded Office input from stdin with links omitted
+  atelier intake-review                    apply bounded review drawings and append an optional PDF manifest
+  atelier intake-geometry                  report displayed review page sizes in points as JSON
   atelier keygen <name> -o <base> [--curve p256|p384]
                                            make an OpenPGP key (NIST P-256 unless told
                                            otherwise) for `Name <address>`: writes
@@ -96,7 +98,11 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    if matches!(args, [command] if command == "intake-word") {
+    if matches!(args, [command] if command == "intake-review") {
+        intake_review()
+    } else if matches!(args, [command] if command == "intake-geometry") {
+        intake_geometry()
+    } else if matches!(args, [command] if command == "intake-word") {
         let input = read_intake_input()?;
         let result = atelier_convert::to_pdf_for_intake(&input)
             .map_err(|_| "intake could not convert the uploaded Office document")?;
@@ -247,22 +253,8 @@ fn intake(args: &[String]) -> Result<(), String> {
         [page] => Some(page.parse::<usize>().map_err(|_| "invalid page index")?),
         _ => return Err("usage: atelier intake [page]".into()),
     };
-    let bytes = read_intake_input()?;
-    let doc = Document::open_unencrypted_only(bytes).map_err(|error| match error {
-        Error::Password => "intake refuses encrypted PDFs",
-        _ => "intake requires a PDF with intact cross-reference data",
-    })?;
-    if atelier_pgp::protected_payload(&doc)
-        .map_err(|_| "invalid protected PDF")?
-        .is_some()
-    {
-        return Err("intake refuses OpenPGP-protected PDFs".into());
-    }
-    validate_intake_objects(&doc)?;
+    let doc = open_intake_pdf(&read_intake_input()?)?;
     let pages = doc.pages().map_err(|_| "invalid page tree")?;
-    if pages.is_empty() || pages.len() > 2_000 {
-        return Err("intake page count is outside limits".into());
-    }
     let mut out = std::io::stdout().lock();
     if let Some(index) = page {
         let page = pages.get(index).ok_or("page index is out of range")?;
@@ -286,6 +278,95 @@ fn intake(args: &[String]) -> Result<(), String> {
         writeln!(out, "{}", pages.len()).map_err(|_| "cannot write intake result")?;
     }
     Ok(())
+}
+
+fn open_intake_pdf(bytes: &[u8]) -> Result<Document, String> {
+    let doc = Document::open_unencrypted_only(bytes).map_err(|error| match error {
+        Error::Password => "intake refuses encrypted PDFs",
+        _ => "intake requires a PDF with intact cross-reference data",
+    })?;
+    if atelier_pgp::protected_payload(&doc)
+        .map_err(|_| "invalid protected PDF")?
+        .is_some()
+    {
+        return Err("intake refuses OpenPGP-protected PDFs".into());
+    }
+    validate_intake_objects(&doc)?;
+    let pages = doc.pages().map_err(|_| "invalid page tree")?;
+    if pages.is_empty() || pages.len() > 2_000 {
+        return Err("intake page count is outside limits".into());
+    }
+    Ok(doc)
+}
+
+fn intake_review() -> Result<(), String> {
+    use std::sync::Arc;
+    let packet = read_intake_input()?;
+    let header = packet
+        .first_chunk::<12>()
+        .ok_or("incomplete review request")?;
+    let [source, commands, manifest] = [0, 4, 8]
+        .map(|offset| u32::from_le_bytes(*header[offset..].first_chunk::<4>().unwrap()) as usize);
+    if source == 0
+        || commands == 0
+        || commands > 4 << 20
+        || 12 + source as u64 + commands as u64 + manifest as u64 != packet.len() as u64
+    {
+        return Err("invalid review request lengths".into());
+    }
+    let doc = Arc::new(open_intake_pdf(&packet[12..12 + source])?);
+    let manifest_doc = if manifest == 0 {
+        None
+    } else {
+        Some(Arc::new(open_intake_pdf(
+            &packet[12 + source + commands..],
+        )?))
+    };
+    let pages: Vec<atelier_convert::ReviewPage> =
+        serde_json::from_slice(&packet[12 + source..12 + source + commands])
+            .map_err(|_| "invalid review drawing instructions")?;
+    if pages.is_empty() && manifest_doc.is_none() {
+        return Err("review request has no edits".into());
+    }
+    let page_count = doc.pages().map_err(|_| "invalid review page tree")?.len();
+    if pages.iter().any(|page| page.page >= page_count) {
+        return Err("review page is out of range".into());
+    }
+    let drawings =
+        atelier_convert::review_drawings(pages).map_err(|_| "could not lay out review drawing")?;
+    let edited = atelier_form::apply_review(&doc, &drawings, manifest_doc)
+        .map_err(|_| "could not apply review")?;
+    if edited
+        .pages()
+        .map_err(|_| "invalid review page tree")?
+        .len()
+        > 2000
+        || edited.data().len() > 32 << 20
+    {
+        return Err("review output exceeds limits".into());
+    }
+    std::io::stdout()
+        .lock()
+        .write_all(edited.data())
+        .map_err(|_| "cannot write review result".into())
+}
+
+fn intake_geometry() -> Result<(), String> {
+    let doc = open_intake_pdf(&read_intake_input()?)?;
+    let pages = doc.pages().map_err(|_| "invalid page tree")?;
+    let geometry: Vec<_> = pages
+        .iter()
+        .enumerate()
+        .map(|(index, page)| {
+            let (mut width, mut height) = (page.crop_box.width(), page.crop_box.height());
+            if page.rotate % 180 == 90 {
+                std::mem::swap(&mut width, &mut height);
+            }
+            serde_json::json!({ "width": width, "height": height, "page": index })
+        })
+        .collect();
+    serde_json::to_writer(std::io::stdout().lock(), &geometry)
+        .map_err(|_| "cannot write intake page geometry".into())
 }
 
 fn validate_intake_objects(doc: &Document) -> Result<(), String> {

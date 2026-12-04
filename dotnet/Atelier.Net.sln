@@ -25,6 +25,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Atelier.Net.Security", "src
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Atelier.Net.Intake", "src\Atelier.Net.Intake\Atelier.Net.Intake.csproj", "{6401DE78-07EB-4F45-B4DD-0993743CD2A5}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Atelier.Net.Drawing", "src\Atelier.Net.Drawing\Atelier.Net.Drawing.csproj", "{9D52B83B-ABA7-4551-A3B7-44DC05AA06F6}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -67,6 +69,10 @@ Global
 		{6401DE78-07EB-4F45-B4DD-0993743CD2A5}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{6401DE78-07EB-4F45-B4DD-0993743CD2A5}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{6401DE78-07EB-4F45-B4DD-0993743CD2A5}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9D52B83B-ABA7-4551-A3B7-44DC05AA06F6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9D52B83B-ABA7-4551-A3B7-44DC05AA06F6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9D52B83B-ABA7-4551-A3B7-44DC05AA06F6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9D52B83B-ABA7-4551-A3B7-44DC05AA06F6}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

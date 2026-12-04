@@ -1,4 +1,5 @@
 using Atelier.Interop;
+using Atelier.Drawing;
 using System.Text;
 
 namespace Atelier.Editing;
@@ -6,6 +7,35 @@ namespace Atelier.Editing;
 /// <summary>Creates, combines, and stamps PDF documents.</summary>
 public static unsafe class PdfComposer
 {
+    /// <summary>Creates a PDF page with positioned text, paths, and PNGs.</summary>
+    public static PdfDocument Draw(PdfDrawing drawing)
+    {
+        ArgumentNullException.ThrowIfNull(drawing);
+        var bytes = DrawingJson.Encode(drawing);
+        fixed (byte* input = bytes)
+        {
+            AtelierBytes output = default;
+            var status = NativeMethods.atelier_draw_pdf(input, (nuint)bytes.Length, &output);
+            return PdfDocument.Open(Native.TakeBytes(status, output));
+        }
+    }
+
+    /// <summary>Draws review marks into page content and optionally appends a separate manifest.</summary>
+    public static PdfDocument ApplyReview(this PdfDocument source, PdfReviewPage[] pages, PdfDocument? manifest = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(pages);
+        var bytes = DrawingJson.Encode(pages);
+        using var document = source.Acquire();
+        using var appendix = manifest is null ? default : manifest.Acquire();
+        fixed (byte* input = bytes)
+        {
+            AtelierDocument* output = null;
+            var status = NativeMethods.atelier_apply_review(document.Ptr, input, (nuint)bytes.Length,
+                appendix.Ptr, &output);
+            return PdfDocument.TakeDocument(status, output);
+        }
+    }
     /// <summary>Appends a manifest's pages to a copy that retains the base document's settings and security.</summary>
     public static PdfDocument AppendPages(this PdfDocument document, PdfDocument manifest)
     {

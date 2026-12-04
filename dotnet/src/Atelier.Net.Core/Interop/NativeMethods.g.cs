@@ -132,6 +132,33 @@ namespace Atelier.Interop
         internal static extern AtelierStatus atelier_convert_positioned_png(byte* data, nuint len, double width, double height, AtelierClip placement, AtelierBytes* @out);
 
         /// <summary>
+        ///  Converts a positioned PNG and sets its PDF title.
+        ///
+        ///  # Safety
+        ///  Inputs are readable for their lengths. Output is null or writable.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_convert_titled_png", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_convert_titled_png(byte* data, nuint len, double width, double height, AtelierClip placement, byte* title, nuint title_len, AtelierBytes* @out);
+
+        /// <summary>
+        ///  Creates one positioned drawing page from UTF-8 JSON.
+        ///
+        ///  # Safety
+        ///  Input is readable for its length. Output is null or writable.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_draw_pdf", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_draw_pdf(byte* data, nuint len, AtelierBytes* @out);
+
+        /// <summary>
+        ///  Applies positioned review drawings and an optional manifest, returning a new document.
+        ///
+        ///  # Safety
+        ///  Handles are live or null. Input is readable for its length. Output is null or writable.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_apply_review", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_apply_review(AtelierDocument* doc, byte* data, nuint len, AtelierDocument* manifest, AtelierDocument** @out);
+
+        /// <summary>
         ///  Measures an unwrapped line using the report font resolver.
         ///
         ///  # Safety

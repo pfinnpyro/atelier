@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
+using Atelier.Drawing;
 
 namespace Atelier.Intake;
 
@@ -66,6 +68,50 @@ public sealed class PdfIntake
         if (pages is < 1 or > 2000 || warnings < 0)
             throw new InvalidDataException("Invalid intake conversion counts.");
         return new PdfIntakeConversion(result[8..], pages, warnings);
+    }
+
+    /// <summary>Edits and saves a review entirely in the bounded worker. The result is returned only on success.</summary>
+    /// <remarks>The 32 MiB input cap includes the source, drawing instructions and optional manifest.</remarks>
+    public async Task<byte[]> ApplyReviewAsync(ReadOnlyMemory<byte> source, PdfReviewPage[] pages,
+        ReadOnlyMemory<byte> manifest = default, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pages);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (source.IsEmpty || 12L + source.Length + manifest.Length > InputLimit)
+            throw new ArgumentOutOfRangeException(nameof(source), "Review input exceeds the worker limit.");
+        byte[] commands = DrawingJson.Encode(pages);
+        long length = 12L + source.Length + commands.Length + manifest.Length;
+        if (length > InputLimit)
+            throw new ArgumentOutOfRangeException(nameof(pages), "Review input exceeds the worker limit.");
+        var packet = new byte[(int)length];
+        BinaryPrimitives.WriteInt32LittleEndian(packet, source.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(4), commands.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(8), manifest.Length);
+        source.CopyTo(packet.AsMemory(12));
+        commands.CopyTo(packet, 12 + source.Length);
+        manifest.CopyTo(packet.AsMemory(12 + source.Length + commands.Length));
+        var result = await RunAsync(packet, "intake-review", null, InputLimit, cancellationToken).ConfigureAwait(false);
+        if (!result.AsSpan().StartsWith("%PDF-"u8))
+            throw new InvalidDataException("Invalid intake review output.");
+        return result;
+    }
+
+    /// <summary>Reads displayed page sizes for positioning review drawings without opening the PDF in-process.</summary>
+    public async Task<IReadOnlyList<PdfReviewGeometry>> InspectReviewPagesAsync(ReadOnlyMemory<byte> pdf,
+        CancellationToken cancellationToken = default)
+    {
+        var bytes = await RunAsync(pdf, "intake-geometry", null, 512 * 1024, cancellationToken).ConfigureAwait(false);
+        var pages = JsonSerializer.Deserialize(bytes, DrawingJson.Default.PdfReviewGeometryArray);
+        if (pages is null || pages.Length is < 1 or > 2000)
+            throw new InvalidDataException("Invalid intake review page geometry.");
+        for (int index = 0; index < pages.Length; index++)
+        {
+            var page = pages[index];
+            if (page is null || page.Page != index || !double.IsFinite(page.Width) || !double.IsFinite(page.Height)
+                || page.Width <= 0 || page.Height <= 0)
+                throw new InvalidDataException("Invalid intake review page geometry.");
+        }
+        return pages;
     }
 
     private async Task<byte[]> RunAsync(ReadOnlyMemory<byte> pdf, string command, int? page, int outputLimit, CancellationToken cancellationToken)

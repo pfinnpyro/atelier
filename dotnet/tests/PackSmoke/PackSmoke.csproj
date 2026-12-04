@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <UseAppHost>false</UseAppHost>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Atelier.Net.Conversion" Version="0.5.0" />
+    <PackageReference Include="Atelier.Net.Editing" Version="0.5.0" />
+    <PackageReference Include="Atelier.Net.Export" Version="0.5.0" />
+    <PackageReference Include="Atelier.Net.Rendering" Version="0.5.0" />
+  </ItemGroup>
+</Project>

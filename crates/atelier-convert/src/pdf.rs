@@ -178,6 +178,14 @@ fn drawing(v: &Vector, out: &Output) -> String {
     };
     for op in &v.ops {
         match op {
+            VectorOp::Clip([x, y, width, height]) => {
+                let _ = writeln!(
+                    s,
+                    "q {x:.3} {:.3} {width:.3} {height:.3} re W n",
+                    h - y - height
+                );
+            }
+            VectorOp::Restore => s.push_str("Q\n"),
             VectorOp::Path {
                 segs,
                 fill,
@@ -388,7 +396,11 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
             ("BBox", numbers(&[0.0, 0.0, v.width, v.height])),
             (
                 "Matrix",
-                numbers(&[1.0 / v.width, 0.0, 0.0, 1.0 / v.height, 0.0, 0.0]),
+                Object::Array(
+                    [1.0 / v.width, 0.0, 0.0, 1.0 / v.height, 0.0, 0.0]
+                        .map(Object::Real)
+                        .to_vec(),
+                ),
             ),
             ("Resources", inner.clone()),
         ]);
