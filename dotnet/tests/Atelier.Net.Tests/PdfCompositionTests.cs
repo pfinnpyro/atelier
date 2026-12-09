@@ -274,6 +274,19 @@ public class PdfCompositionTests
         Assert.True(right - left > 120, "the diagonal runs from the cell's top left to its bottom right");
     }
 
+    private static List<(int X, int Y)> Points(RenderedPage page, byte r, byte g, byte b)
+    {
+        var found = new List<(int, int)>();
+        for (int y = 0; y < page.Height; y++)
+            for (int x = 0; x < page.Width; x++)
+            {
+                int i = y * page.Stride + x * 4;
+                if (page.Pixels[i] == r && page.Pixels[i + 1] == g && page.Pixels[i + 2] == b)
+                    found.Add((x, y));
+            }
+        return found;
+    }
+
     private static IEnumerable<(byte, byte, byte)> Row(RenderedPage page, int y) =>
         Enumerable.Range(0, page.Width).Select(x =>
         {
@@ -315,6 +328,63 @@ public class PdfCompositionTests
         Assert.EndsWith("3", Assert.Single(toc, l => l.Text.StartsWith("Scope")).Text);
         var error = Assert.Throws<AtelierException>(() => PdfConversion.Compose(Make("missing")));
         Assert.Contains("missing", error.Message);
+    }
+
+    [Fact]
+    public void CanvasDrawsShapesTextAndImagesInTheFlow()
+    {
+        var composed = PdfConversion.Compose(new()
+        {
+            Sections =
+            [
+                new()
+                {
+                    Width = 300, Height = 300, Margins = new(20),
+                    Blocks =
+                    [
+                        new PdfParagraph("Above"),
+                        new PdfCanvas
+                        {
+                            Width = 200, Height = 120, Alignment = PdfAlignment.Center,
+                            Operations =
+                            [
+                                new PdfCanvasRectangle { X = 0, Y = 0, Width = 200, Height = 120, Radius = 10, Stroke = 0x000000 },
+                                new PdfCanvasPie { X = 10, Y = 10, Width = 80, Height = 80, StartAngle = 0, SweepAngle = 90, Fill = 0xFF0000 },
+                                new PdfCanvasEllipse { X = 110, Y = 10, Width = 40, Height = 40, Fill = 0x00FF00 },
+                                new PdfCanvasPolygon { Points = [160, 10, 190, 10, 175, 40], Fill = 0x0000FF },
+                                new PdfCanvasLine { X1 = 0, Y1 = 100, X2 = 200, Y2 = 100, Stroke = 0x000000, StrokeWidth = 2 },
+                                new PdfCanvasText { X = 100, Y = 115, Text = "Chart title", Align = PdfAlignment.Center, Baseline = PdfCanvasBaseline.Bottom },
+                                new PdfCanvasText { X = 195, Y = 60, Text = "Axis", Angle = 90 },
+                                new PdfCanvasImage { Data = Image, X = 120, Y = 60, Width = 20, Height = 20 },
+                            ],
+                        },
+                        new PdfParagraph("Below"),
+                    ],
+                },
+            ],
+        });
+        using var doc = PdfDocument.Open(composed.Bytes);
+        var page = doc.GetPage(0);
+        var lines = page.ExtractText().Lines;
+        var above = Assert.Single(lines, l => l.Text == "Above");
+        var below = Assert.Single(lines, l => l.Text == "Below");
+        Assert.True(above.Y - below.Y > 120, "the canvas reserves its height in the flow");
+        var title = Assert.Single(lines, l => l.Text == "Chart title");
+        Assert.InRange(title.X + title.Width / 2, 148, 152); // centred canvas, centred text
+        var pixels = page.Render(Pixels);
+        Assert.True(HasColor(pixels, 255, 0, 0) && HasColor(pixels, 0, 255, 0) && HasColor(pixels, 0, 0, 255));
+        // The pie's quarter runs clockwise from three o'clock, so it fills the lower right of its box:
+        // its top is level with the box centre (canvas y 50), 40 pt below the green ellipse's top (canvas y 10),
+        // and its left edge is at the box centre (canvas x 50), 50 pt left of the ellipse (canvas x 110).
+        var green = Points(pixels, 0, 255, 0);
+        var red = Points(pixels, 255, 0, 0).Where(p => p.X < green.Min(q => q.X)).ToList(); // not the image
+        Assert.InRange(red.Min(p => p.Y) - green.Min(p => p.Y), 38, 42);
+        Assert.InRange(green.Min(p => p.X) - red.Min(p => p.X), 58, 62);
+        Assert.InRange(red.Max(p => p.X) - red.Min(p => p.X), 38, 41);
+        Assert.Throws<AtelierException>(() => PdfConversion.Compose(new()
+        {
+            Sections = [new() { Blocks = [new PdfCanvas { Width = 100, Height = 50, Operations = [new PdfCanvasLine { X2 = 10 }] }] }],
+        }));
     }
 
     [Fact]

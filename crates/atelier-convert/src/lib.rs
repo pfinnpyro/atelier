@@ -5,6 +5,7 @@
 //! PDF. No other program is run, macros are never looked at, and nothing a
 //! document links to is opened.
 
+mod canvas;
 mod chart;
 mod composition;
 mod doc;

@@ -134,6 +134,8 @@ pub enum Inline {
     Field(Field, Rc<Char>),
     /// The number of the page a named anchor lands on.
     PageRef(Rc<str>, Rc<Char>),
+    /// A vector drawing laid out like an inline image at its own size.
+    Drawing(Rc<crate::metafile::Drawing>),
     /// A footnote: its mark, and its index in [`Doc::notes`].
     Note(String, usize, Rc<Char>),
 }
@@ -574,7 +576,7 @@ impl Sanitizer<'_> {
                         at.y = bound(at.y, -MAX_LENGTH, MAX_LENGTH * 2.0, 0.0);
                     }
                 }
-                Inline::Break(_) => {}
+                Inline::Break(_) | Inline::Drawing(_) => {}
             }
         }
     }
