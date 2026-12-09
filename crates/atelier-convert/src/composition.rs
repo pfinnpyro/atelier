@@ -17,6 +17,8 @@ pub struct Composition {
     sections: Vec<CompositionSection>,
     margins: Option<Insets>,
     watermark: Option<Watermark>,
+    #[serde(default)]
+    strict_fonts: bool,
 }
 
 #[derive(Deserialize)]
@@ -27,9 +29,41 @@ struct CompositionSection {
     margins: Option<Insets>,
     header: Option<Paragraph>,
     footer: Option<Paragraph>,
+    headers: Option<Banners>,
+    footers: Option<Banners>,
+    header_distance: Option<f64>,
+    footer_distance: Option<f64>,
+    #[serde(default)]
+    frames: Vec<PositionedFrame>,
     blocks: Vec<Content>,
     watermark: Option<Watermark>,
     suppress_watermark: bool,
+}
+
+/// Content at a fixed place on the page, in points from the page's top left.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PositionedFrame {
+    /// 0 = every page, 1 = first page of the section, 2 = later pages.
+    #[serde(default)]
+    pages: u8,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    #[serde(default)]
+    blocks: Vec<Content>,
+    fill: Option<u32>,
+    border: Option<CellBorder>,
+}
+
+/// Block lists for the default, first-page and even-page header or footer.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Banners {
+    default: Option<Vec<Content>>,
+    first_page: Option<Vec<Content>>,
+    even_pages: Option<Vec<Content>>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -67,7 +101,14 @@ struct Paragraph {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Run {
+    #[serde(default)]
     text: String,
+    /// 0 = current page number, 1 = total page count. Replaces the text.
+    field: Option<u8>,
+    #[serde(default)]
+    strikethrough: bool,
+    #[serde(default)]
+    character_spacing: f64,
     font: Option<String>,
     font_size: Option<f64>,
     bold: bool,
@@ -88,6 +129,34 @@ struct ParagraphFormat {
     space_before: f64,
     space_after: f64,
     line_spacing: f64,
+    /// 0 = multiple of single spacing, 1 = exact points, 2 = at least points.
+    #[serde(default)]
+    line_spacing_rule: u8,
+    #[serde(default)]
+    keep_with_next: bool,
+    #[serde(default)]
+    keep_lines_together: bool,
+    #[serde(default)]
+    page_break_before: bool,
+    #[serde(default)]
+    tab_stops: Vec<TabStop>,
+    top_border: Option<CellBorder>,
+    bottom_border: Option<CellBorder>,
+    #[serde(default)]
+    border_spacing: f64,
+    shading: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TabStop {
+    position: f64,
+    /// 0 = left, 1 = center, 2 = right, 3 = decimal.
+    #[serde(default)]
+    alignment: u8,
+    /// 0 = none, 1 = dots, 2 = dashes, 3 = underline.
+    #[serde(default)]
+    leader: u8,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +197,9 @@ struct ListItem {
 struct FlowTable {
     column_count: usize,
     column_weights: Option<Vec<f64>>,
+    column_widths: Option<Vec<f64>>,
+    #[serde(default)]
+    indent: f64,
     column_alignments: Option<Vec<u8>>,
     rows: Vec<TableRow>,
     header_rows: usize,
@@ -137,6 +209,15 @@ struct FlowTable {
 #[serde(rename_all = "camelCase")]
 struct TableRow {
     cells: Vec<TableCell>,
+    #[serde(default)]
+    height: f64,
+    /// 0 = auto, 1 = at least, 2 = exact.
+    #[serde(default)]
+    height_rule: u8,
+    #[serde(default)]
+    keep_together: bool,
+    #[serde(default)]
+    keep_with_next: usize,
 }
 
 #[derive(Deserialize)]
@@ -150,6 +231,9 @@ struct TableCell {
     shading: Option<u32>,
     padding: Insets,
     borders: CellBorders,
+    /// 0 = top, 1 = middle, 2 = bottom.
+    #[serde(default)]
+    vertical_alignment: u8,
 }
 
 #[derive(Deserialize)]
@@ -255,10 +339,62 @@ impl Builder {
             || !within(first, 0.0, right - 4.0)
             || !within(f.space_before, 0.0, 1584.0)
             || !within(f.space_after, 0.0, 1584.0)
-            || !within(f.line_spacing, 0.5, 10.0)
+            || !match f.line_spacing_rule {
+                0 => within(f.line_spacing, 0.5, 10.0),
+                1 | 2 => within(f.line_spacing, 1.0, 1584.0),
+                _ => false,
+            }
+            || !within(f.border_spacing, 0.0, 72.0)
+            || f.tab_stops.len() > 64
         {
             return Err("invalid paragraph indents, available width, or spacing".into());
         }
+        let leading = match f.line_spacing_rule {
+            0 => Leading::Multiple(f.line_spacing),
+            1 => Leading::Exact(f.line_spacing),
+            _ => Leading::AtLeast(f.line_spacing),
+        };
+        let mut tabs = Vec::with_capacity(f.tab_stops.len());
+        for t in &f.tab_stops {
+            let kind = match t.alignment {
+                0 => TabKind::Left,
+                1 => TabKind::Center,
+                2 => TabKind::Right,
+                3 => TabKind::Decimal,
+                _ => return Err("invalid tab stop alignment".into()),
+            };
+            let leader = match t.leader {
+                0 => None,
+                1 => Some('.'),
+                2 => Some('-'),
+                3 => Some('_'),
+                _ => return Err("invalid tab stop leader".into()),
+            };
+            if !within(t.position, 0.0, width) {
+                return Err("tab stop lies outside the available width".into());
+            }
+            tabs.push(Tab {
+                at: t.position,
+                kind,
+                leader,
+            });
+        }
+        tabs.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let edge = |b: &Option<CellBorder>| -> Result<Option<Border>, String> {
+            b.as_ref()
+                .map(|b| {
+                    if !within(b.width, 0.0, 12.0) {
+                        return Err("invalid paragraph border width".to_string());
+                    }
+                    Ok(Border {
+                        width: b.width,
+                        color: color(b.color)?,
+                        space: f.border_spacing,
+                    })
+                })
+                .transpose()
+        };
+        let borders = [edge(&f.top_border)?, None, edge(&f.bottom_border)?, None];
         let mut para = Para {
             mark: self.style.clone(),
             align: alignment(f.alignment.unwrap_or_default())?,
@@ -267,12 +403,19 @@ impl Builder {
             first: f.first_line_indent,
             before: f.space_before,
             after: f.space_after,
-            leading: Leading::Multiple(f.line_spacing),
+            leading,
+            keep_next: f.keep_with_next,
+            keep_lines: f.keep_lines_together,
+            page_break: f.page_break_before,
+            tabs,
+            borders,
+            shade: f.shading.map(color).transpose()?,
             ..Default::default()
         };
         for run in paragraph.runs {
             let size = run.font_size.unwrap_or(self.style.size);
             if !within(size, 1.0, 144.0)
+                || !within(run.character_spacing, -size / 2.0, size * 4.0)
                 || run.font.as_ref().is_some_and(|font| font.trim().is_empty())
             {
                 return Err("invalid text run font or size".into());
@@ -294,14 +437,29 @@ impl Builder {
                     .map(color)
                     .transpose()?
                     .or(linked.then_some([0, 88, 149])),
+                strike: run.strikethrough,
+                spacing: run.character_spacing,
                 back: run.highlight.map(color).transpose()?,
                 link: run.hyperlink.map(Rc::from),
                 ..Default::default()
             });
-            para.runs.push(Inline::Text(
-                run.text.replace("\r\n", "\n").replace('\r', "\n"),
-                style,
-            ));
+            match run.field {
+                Some(0) => para.runs.push(Inline::Field(Field::Page, style)),
+                Some(1) => para.runs.push(Inline::Field(Field::Pages, style)),
+                Some(_) => return Err("invalid text run field".into()),
+                None => {
+                    let text = run.text.replace("\r\n", "\n").replace('\r', "\n");
+                    for (i, piece) in text.split('\t').enumerate() {
+                        if i > 0 {
+                            para.runs.push(Inline::Tab(style.clone()));
+                        }
+                        if !piece.is_empty() {
+                            para.runs
+                                .push(Inline::Text(piece.to_string(), style.clone()));
+                        }
+                    }
+                }
+            }
         }
         Ok(para)
     }
@@ -438,22 +596,40 @@ impl Builder {
         {
             return Err("invalid table dimensions or header row count".into());
         }
-        let grid = match table.column_weights {
-            Some(weights)
-                if weights.len() == columns
-                    && weights
-                        .iter()
-                        .all(|&weight| weight.is_finite() && weight > 0.0) =>
+        if !within(table.indent, -width, width / 2.0) {
+            return Err("invalid table indent".into());
+        }
+        let grid = match (table.column_widths, table.column_weights) {
+            (Some(widths), None)
+                if widths.len() == columns
+                    && widths.iter().all(|&w| within(w, 4.0, 1584.0))
+                    && widths.iter().sum::<f64>() + table.indent <= width + 0.01 =>
             {
-                let max = weights.iter().copied().fold(0.0, f64::max);
-                let sum: f64 = weights.iter().map(|weight| weight / max).sum();
-                weights
-                    .into_iter()
-                    .map(|weight| width * (weight / max) / sum)
-                    .collect::<Vec<_>>()
+                widths
             }
-            Some(_) => return Err("use one positive finite weight per column".into()),
-            None => vec![width / columns as f64; columns],
+            (Some(_), _) => {
+                return Err(
+                    "use one width of at least 4 pt per column, fitting the page, and no weights"
+                        .into(),
+                );
+            }
+            (None, weights) => match weights {
+                Some(weights)
+                    if weights.len() == columns
+                        && weights
+                            .iter()
+                            .all(|&weight| weight.is_finite() && weight > 0.0) =>
+                {
+                    let max = weights.iter().copied().fold(0.0, f64::max);
+                    let sum: f64 = weights.iter().map(|weight| weight / max).sum();
+                    weights
+                        .into_iter()
+                        .map(|weight| (width - table.indent.max(0.0)) * (weight / max) / sum)
+                        .collect::<Vec<_>>()
+                }
+                Some(_) => return Err("use one positive finite weight per column".into()),
+                None => vec![(width - table.indent.max(0.0)) / columns as f64; columns],
+            },
         };
         let alignments = table.column_alignments.unwrap_or_else(|| vec![0; columns]);
         if alignments.len() != columns {
@@ -467,6 +643,9 @@ impl Builder {
         let mut rows = Vec::new();
         for (r, row) in table.rows.into_iter().enumerate() {
             let header = r < table.header_rows;
+            if !within(row.height, 0.0, 1584.0) || row.height_rule > 2 {
+                return Err(format!("row {}: invalid row height or rule", r + 1));
+            }
             let mut cells = Vec::new();
             let mut column = 0;
             let mut input = row.cells.into_iter().enumerate();
@@ -560,7 +739,12 @@ impl Builder {
                     borders: [top?, left?, bottom?, right?],
                     shade: cell.shading.map(color).transpose()?,
                     pad,
-                    ..Default::default()
+                    valign: match cell.vertical_alignment {
+                        0 => VAlign::Top,
+                        1 => VAlign::Middle,
+                        2 => VAlign::Bottom,
+                        _ => return Err(format!("{path}: invalid vertical alignment")),
+                    },
                 });
                 column += span;
             }
@@ -570,13 +754,21 @@ impl Builder {
             rows.push(Row {
                 cells,
                 header,
-                whole: header,
+                whole: header || row.keep_together,
+                height: if row.height_rule == 0 {
+                    0.0
+                } else {
+                    row.height
+                },
+                exact: row.height_rule == 2,
+                keep_with: row.keep_with_next.min(row_count),
                 ..Default::default()
             });
         }
         Ok(Table {
             grid,
             rows,
+            indent: table.indent,
             ..Default::default()
         })
     }
@@ -661,12 +853,13 @@ pub fn compose_pdf(composition: Composition) -> Result<ComposedPdf, String> {
             size: composition.font_size,
             ..Default::default()
         }),
-        fonts: Fonts::default(),
+        fonts: Fonts::strict(composition.strict_fonts),
         field_names: HashSet::new(),
     };
     let mut doc = Doc {
         title: composition.title,
         strict_layout: true,
+        strict_fonts: composition.strict_fonts,
         ..Default::default()
     };
     let mut section_watermarks = Vec::new();
@@ -687,29 +880,111 @@ pub fn compose_pdf(composition: Composition) -> Result<ComposedPdf, String> {
         {
             return Err(format!("{origin}: invalid page size or margins"));
         }
-        let banner = |p: Paragraph| {
-            builder.para(p, width).map(|p| Banner {
-                blocks: vec![Block::Para(p)],
-            })
+        let header_at = section.header_distance.unwrap_or(margin[0] / 2.0);
+        let footer_at = section.footer_distance.unwrap_or(margin[2] / 2.0);
+        if !within(header_at, 0.0, section.height / 2.0)
+            || !within(footer_at, 0.0, section.height / 2.0)
+        {
+            return Err(format!("{origin}: invalid header or footer distance"));
+        }
+        let (section_headers, section_footers) = (
+            section.headers.unwrap_or_default(),
+            section.footers.unwrap_or_default(),
+        );
+        if section.header.is_some() && section_headers.default.is_some()
+            || section.footer.is_some() && section_footers.default.is_some()
+        {
+            return Err(format!(
+                "{origin}: give the default header or footer once, as a paragraph or as blocks"
+            ));
+        }
+        let mut banners = |single: Option<Paragraph>, set: Banners, what: &str| {
+            let default = single.map(|p| vec![Content::Paragraph(p)]).or(set.default);
+            let mut out: [Option<Banner>; 3] = [None, None, None];
+            for (slot, (name, content)) in [
+                ("", default),
+                (" first page", set.first_page),
+                (" even pages", set.even_pages),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if let Some(content) = content {
+                    let place = format!("{origin} {what}{name}");
+                    out[slot] = Some(Banner {
+                        blocks: builder.blocks(content, width, 0, &place)?,
+                    });
+                }
+            }
+            // A variant the caller left out falls back to the default, so a first-page
+            // header alone does not blank the first-page footer, and odd/even pages
+            // switched on by one section do not blank another section's banners.
+            for slot in 1..3 {
+                if out[slot].is_none() {
+                    out[slot] = out[0].clone();
+                }
+            }
+            Ok::<_, String>(out)
         };
-        let header = section
-            .header
-            .map(banner)
-            .transpose()
-            .map_err(|e| format!("{origin} header: {e}"))?;
-        let footer = section
-            .footer
-            .map(banner)
-            .transpose()
-            .map_err(|e| format!("{origin} footer: {e}"))?;
+        let title_page =
+            section_headers.first_page.is_some() || section_footers.first_page.is_some();
+        doc.even_odd |=
+            section_headers.even_pages.is_some() || section_footers.even_pages.is_some();
+        let headers = banners(section.header, section_headers, "header")?;
+        let footers = banners(section.footer, section_footers, "footer")?;
+        if section.frames.len() > 256 {
+            return Err(format!("{origin}: use at most 256 positioned frames"));
+        }
+        let mut frames = Vec::with_capacity(section.frames.len());
+        for (n, f) in section.frames.into_iter().enumerate() {
+            let place = format!("{origin}, frame {}", n + 1);
+            if !within(f.width, 4.0, section.width)
+                || !within(f.height, 0.5, section.height)
+                || !within(f.x, 0.0, section.width - f.width)
+                || !within(f.y, 0.0, section.height - f.height)
+            {
+                return Err(format!("{place}: the frame must lie on the page"));
+            }
+            let pages = match f.pages {
+                0 => FramePages::All,
+                1 => FramePages::First,
+                2 => FramePages::Later,
+                _ => return Err(format!("{place}: invalid page selection")),
+            };
+            let border = f
+                .border
+                .map(|b| {
+                    if !within(b.width, 0.0, f.width.min(f.height) / 2.0) {
+                        return Err(format!("{place}: invalid border width"));
+                    }
+                    Ok(Border {
+                        width: b.width,
+                        color: color(b.color)?,
+                        space: 0.0,
+                    })
+                })
+                .transpose()?;
+            frames.push(Frame {
+                pages,
+                x: f.x,
+                y: f.y,
+                w: f.width,
+                h: f.height,
+                blocks: builder.blocks(f.blocks, f.width, 0, &place)?,
+                fill: f.fill.map(color).transpose()?,
+                border,
+            });
+        }
         doc.sections.push(Section {
+            frames,
             width: section.width,
             height: section.height,
             margin,
-            header_at: margin[0] / 2.0,
-            footer_at: margin[2] / 2.0,
-            headers: [header, None, None],
-            footers: [footer, None, None],
+            header_at,
+            footer_at,
+            title_page,
+            headers,
+            footers,
             blocks: builder.blocks(section.blocks, width, 0, &origin)?,
             ..Default::default()
         });

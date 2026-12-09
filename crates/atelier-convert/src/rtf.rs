@@ -181,6 +181,7 @@ fn table(level: &mut Level) -> Option<Block> {
             exact: def.height < 0.0,
             header: def.header,
             whole: def.whole,
+            keep_with: 0,
             cells: Vec::new(),
         };
         let mut from = row.skip;

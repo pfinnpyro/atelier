@@ -41,7 +41,14 @@ public static unsafe class PdfConversion
     }
 
     /// <summary>Measures a single line at the given font and size using the report renderer's glyph advances.</summary>
-    public static PdfTextMeasurement MeasureText(string text, string font, double size)
+    public static PdfTextMeasurement MeasureText(string text, string font, double size) =>
+        MeasureText(text, font, size, bold: false, italic: false);
+
+    /// <summary>
+    /// Measures a single line, 6 to 48 points, in the face composition uses for the same run style.
+    /// The width is the sum of glyph advances, without kerning.
+    /// </summary>
+    public static PdfTextMeasurement MeasureText(string text, string font, double size, bool bold, bool italic)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(font);
@@ -52,8 +59,8 @@ public static unsafe class PdfConversion
         {
             double advance = 0;
             AtelierBytes messages = default;
-            var status = NativeMethods.atelier_measure_text(chars, (nuint)content.Length, name, (nuint)family.Length,
-                size, &advance, &messages);
+            var status = NativeMethods.atelier_measure_text_styled(chars, (nuint)content.Length, name,
+                (nuint)family.Length, size, (bold ? 1u : 0u) | (italic ? 2u : 0u), &advance, &messages);
             var json = Native.TakeBytes(status, messages);
             return new PdfTextMeasurement(advance, JsonSerializer.Deserialize(json,
                 ConversionJsonContext.Default.StringArray) ?? []);

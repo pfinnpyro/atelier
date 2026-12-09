@@ -22,6 +22,14 @@ public sealed class PdfComposition
 
     /// <summary>Default watermark for every generated page.</summary>
     public PdfWatermark? Watermark { get; init; }
+
+    /// <summary>
+    /// Fail instead of substituting: every font family must be installed, allow embedding, and cover
+    /// every character. A missing bold or italic face is simulated from the family, as PDFsharp does. Use in production so a missing font cannot change
+    /// line breaks unnoticed. Fonts are read from the system font folders and from the folder named by
+    /// the <c>ATELIER_FONT_DIR</c> environment variable, which is how hosts without Windows fonts supply them.
+    /// </summary>
+    public bool StrictFonts { get; init; }
 }
 
 /// <summary>A section with independent page geometry and repeating content.</summary>
@@ -51,6 +59,24 @@ public sealed class PdfSection
     /// <summary>Paragraph repeated below the body of each page.</summary>
     public PdfParagraph? Footer { get; init; }
 
+    /// <summary>
+    /// Header block lists for the default, first and even pages. A header taller than the top margin
+    /// pushes the body down on that page only. Do not combine <see cref="PdfHeaderFooter.Default"/> with <see cref="Header"/>.
+    /// </summary>
+    public PdfHeaderFooter? Headers { get; init; }
+
+    /// <summary>Footer block lists for the default, first and even pages. Do not combine with <see cref="Footer"/>.</summary>
+    public PdfHeaderFooter? Footers { get; init; }
+
+    /// <summary>Distance from the page top to the header in points. Omit for half the top margin.</summary>
+    public double? HeaderDistance { get; init; }
+
+    /// <summary>Distance from the page bottom to the footer in points. Omit for half the bottom margin.</summary>
+    public double? FooterDistance { get; init; }
+
+    /// <summary>Content placed at fixed spots on the page, drawn behind the body, such as a designer header canvas.</summary>
+    public PdfFrame[] Frames { get; init; } = [];
+
     /// <summary>Blocks in reading order.</summary>
     public PdfBlock[] Blocks { get; init; } = [];
 
@@ -59,6 +85,61 @@ public sealed class PdfSection
 
     /// <summary>Suppress the watermark on all pages of this section.</summary>
     public bool SuppressWatermark { get; init; }
+}
+
+/// <summary>
+/// Blocks, a fill and a border at a fixed place on the page, like a MigraDoc text frame positioned relative to the page.
+/// Paragraphs inside may hold page fields. Content taller than the frame is an error, not clipped.
+/// </summary>
+public sealed class PdfFrame
+{
+    /// <summary>Which pages of the section show the frame.</summary>
+    public PdfFramePages Pages { get; init; }
+
+    /// <summary>Left edge in points from the page's left edge.</summary>
+    public double X { get; init; }
+
+    /// <summary>Top edge in points from the page's top edge.</summary>
+    public double Y { get; init; }
+
+    /// <summary>Width in points.</summary>
+    public double Width { get; init; }
+
+    /// <summary>Height in points. Use a thin frame with a fill for a rule.</summary>
+    public double Height { get; init; }
+
+    /// <summary>Content laid out from the frame's top left at its width.</summary>
+    public PdfBlock[] Blocks { get; init; } = [];
+
+    /// <summary>Background colour as 0xRRGGBB.</summary>
+    public uint? Fill { get; init; }
+
+    /// <summary>Box drawn inside the frame's edges.</summary>
+    public PdfCellBorder? Border { get; init; }
+}
+
+/// <summary>Pages of a section that show a frame.</summary>
+public enum PdfFramePages
+{
+    /// <summary>Every page.</summary>
+    All,
+    /// <summary>The section's first page only.</summary>
+    FirstPage,
+    /// <summary>Every page after the first.</summary>
+    LaterPages,
+}
+
+/// <summary>Header or footer content that can differ on the first and even pages.</summary>
+public sealed class PdfHeaderFooter
+{
+    /// <summary>Blocks used on every page that has no more specific variant.</summary>
+    public PdfBlock[]? Default { get; init; }
+
+    /// <summary>Blocks used on the first page of the section. Supply an empty array for a blank first page.</summary>
+    public PdfBlock[]? FirstPage { get; init; }
+
+    /// <summary>Blocks used on even-numbered pages. Setting this switches the document to odd/even headers.</summary>
+    public PdfBlock[]? EvenPages { get; init; }
 }
 
 /// <summary>Four edge distances in points.</summary>
@@ -127,7 +208,75 @@ public sealed record PdfTextRun(string Text)
 
     /// <summary>Optional absolute HTTP, HTTPS, FTP, mailto, or telephone hyperlink.</summary>
     public string? Hyperlink { get; init; }
+
+    /// <summary>Draw a line through the text.</summary>
+    public bool Strikethrough { get; init; }
+
+    /// <summary>Extra space added after each character in points. Negative values condense.</summary>
+    public double CharacterSpacing { get; init; }
+
+    /// <summary>A field resolved at layout time. When set, <see cref="Text"/> is ignored.</summary>
+    public PdfField? Field { get; init; }
+
+    /// <summary>A run showing the current page number.</summary>
+    public static PdfTextRun PageNumber() => new("") { Field = PdfField.Page };
+
+    /// <summary>A run showing the total number of pages.</summary>
+    public static PdfTextRun PageCount() => new("") { Field = PdfField.PageCount };
 }
+
+/// <summary>Fields that are resolved when pages are laid out.</summary>
+public enum PdfField
+{
+    /// <summary>The current page number.</summary>
+    Page,
+    /// <summary>The total page count.</summary>
+    PageCount,
+}
+
+/// <summary>How <see cref="PdfParagraphFormat.LineSpacing"/> is read.</summary>
+public enum PdfLineSpacingRule
+{
+    /// <summary>A multiple of single spacing.</summary>
+    Multiple,
+    /// <summary>Exactly this many points per line.</summary>
+    Exactly,
+    /// <summary>At least this many points per line.</summary>
+    AtLeast,
+}
+
+/// <summary>Tab stop alignment.</summary>
+public enum PdfTabAlignment
+{
+    /// <summary>Text starts at the stop.</summary>
+    Left,
+    /// <summary>Text is centred on the stop.</summary>
+    Center,
+    /// <summary>Text ends at the stop.</summary>
+    Right,
+    /// <summary>The decimal point sits on the stop.</summary>
+    Decimal,
+}
+
+/// <summary>Characters that fill the space before a tab stop.</summary>
+public enum PdfTabLeader
+{
+    /// <summary>Blank space.</summary>
+    None,
+    /// <summary>Dots.</summary>
+    Dots,
+    /// <summary>Dashes.</summary>
+    Dashes,
+    /// <summary>A solid underline.</summary>
+    Underline,
+}
+
+/// <summary>A tab stop. Use a tab character in a run's text to move to the next stop.</summary>
+/// <param name="Position">Distance from the paragraph's left edge in points.</param>
+/// <param name="Alignment">How text aligns on the stop.</param>
+/// <param name="Leader">Fill before the stop.</param>
+public sealed record PdfTabStop(double Position, PdfTabAlignment Alignment = PdfTabAlignment.Left,
+    PdfTabLeader Leader = PdfTabLeader.None);
 
 /// <summary>Indentation and spacing shared by paragraphs and list items.</summary>
 public sealed class PdfParagraphFormat
@@ -150,8 +299,35 @@ public sealed class PdfParagraphFormat
     /// <summary>Space after the paragraph in points.</summary>
     public double SpaceAfter { get; init; } = 6;
 
-    /// <summary>Multiplier of natural line height. One is single spacing.</summary>
+    /// <summary>Multiplier of natural line height, or points when <see cref="LineSpacingRule"/> is not Multiple.</summary>
     public double LineSpacing { get; init; } = 1;
+
+    /// <summary>How <see cref="LineSpacing"/> is read.</summary>
+    public PdfLineSpacingRule LineSpacingRule { get; init; }
+
+    /// <summary>Keep this paragraph on the same page as the next block.</summary>
+    public bool KeepWithNext { get; init; }
+
+    /// <summary>Do not split the paragraph's lines across pages.</summary>
+    public bool KeepLinesTogether { get; init; }
+
+    /// <summary>Start the paragraph on a new page.</summary>
+    public bool PageBreakBefore { get; init; }
+
+    /// <summary>Custom tab stops. Without them, tabs advance to default stops.</summary>
+    public PdfTabStop[] TabStops { get; init; } = [];
+
+    /// <summary>Rule drawn above the paragraph.</summary>
+    public PdfCellBorder? TopBorder { get; init; }
+
+    /// <summary>Rule drawn below the paragraph, such as a header rule.</summary>
+    public PdfCellBorder? BottomBorder { get; init; }
+
+    /// <summary>Gap between the text and its top or bottom rule in points.</summary>
+    public double BorderSpacing { get; init; }
+
+    /// <summary>Paragraph background colour as 0xRRGGBB.</summary>
+    public uint? Shading { get; init; }
 }
 
 /// <summary>A flowing PNG or JPEG that preserves its aspect ratio.</summary>
@@ -246,6 +422,12 @@ public sealed class PdfTable : PdfBlock
     /// <summary>Relative column widths. Omit for equal widths.</summary>
     public double[]? ColumnWeights { get; init; }
 
+    /// <summary>Absolute column widths in points, in place of <see cref="ColumnWeights"/>. With the indent they must fit the available width.</summary>
+    public double[]? ColumnWidths { get; init; }
+
+    /// <summary>Offset of the table's left edge from the margin in points. Negative values pull the table left.</summary>
+    public double Indent { get; init; }
+
     /// <summary>Default alignment per column. A spanning cell uses its starting column.</summary>
     public PdfAlignment[]? ColumnAlignments { get; init; }
 
@@ -258,7 +440,42 @@ public sealed class PdfTable : PdfBlock
 
 /// <summary>Cells covering one table row.</summary>
 /// <param name="Cells">Cells in left-to-right order.</param>
-public sealed record PdfTableRow(PdfTableCell[] Cells);
+public sealed record PdfTableRow(PdfTableCell[] Cells)
+{
+    /// <summary>Row height in points, read according to <see cref="HeightRule"/>.</summary>
+    public double Height { get; init; }
+
+    /// <summary>How <see cref="Height"/> applies.</summary>
+    public PdfRowHeightRule HeightRule { get; init; }
+
+    /// <summary>Do not split this row across pages.</summary>
+    public bool KeepTogether { get; init; }
+
+    /// <summary>Keep this row on the same page as this many following rows, like MigraDoc's <c>KeepWith</c>.</summary>
+    public int KeepWithNext { get; init; }
+}
+
+/// <summary>How a table row's height is set.</summary>
+public enum PdfRowHeightRule
+{
+    /// <summary>Fit the content.</summary>
+    Auto,
+    /// <summary>Fit the content, but no shorter than the height.</summary>
+    AtLeast,
+    /// <summary>Exactly the height, clipping the content.</summary>
+    Exactly,
+}
+
+/// <summary>Vertical placement of content within a cell.</summary>
+public enum PdfVerticalAlignment
+{
+    /// <summary>Top of the cell.</summary>
+    Top,
+    /// <summary>Middle of the cell.</summary>
+    Middle,
+    /// <summary>Bottom of the cell.</summary>
+    Bottom,
+}
 
 /// <summary>A table cell containing paragraphs, lists, images, or a nested table with no further tables.</summary>
 public sealed class PdfTableCell
@@ -283,6 +500,9 @@ public sealed class PdfTableCell
 
     /// <summary>Independently configurable edges.</summary>
     public PdfCellBorders Borders { get; init; } = new();
+
+    /// <summary>Vertical placement of the cell content.</summary>
+    public PdfVerticalAlignment VerticalAlignment { get; init; }
 }
 
 /// <summary>Border controls for the four edges of a table cell.</summary>

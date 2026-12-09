@@ -495,9 +495,21 @@ pub struct Fonts {
     warnings: Vec<String>,
     /// Characters no installed font has, in the order met.
     missing: Vec<char>,
+    /// Refuse instead of substituting: the family asked for must be installed,
+    /// and every character must have a glyph. A missing bold or italic face is
+    /// simulated from the family's other faces, as PDFsharp does.
+    pub strict: bool,
 }
 
 impl Fonts {
+    /// A font set that refuses substitution when `strict` is set.
+    pub fn strict(strict: bool) -> Self {
+        Fonts {
+            strict,
+            ..Default::default()
+        }
+    }
+
     /// What could not be done as asked, with the characters no font has
     /// gathered into one note.
     pub fn take_warnings(&mut self) -> Vec<String> {
@@ -562,6 +574,25 @@ impl Fonts {
             .filter(|n| !n.is_empty())
             .take(8)
             .collect();
+        if self.strict {
+            for n in &listed {
+                let name = n.to_lowercase();
+                if index().contains_key(&name)
+                    && let Some(f) = self.named(&name, bold, italic)
+                {
+                    return Ok(f);
+                }
+            }
+            let style = match (bold, italic) {
+                (false, false) => "regular",
+                (true, false) => "bold",
+                (false, true) => "italic",
+                (true, true) => "bold italic",
+            };
+            return Err(format!(
+                "the font {family} ({style}) is not installed or cannot be embedded"
+            ));
+        }
         for n in &listed {
             if let Some(f) = self.named(&n.to_lowercase(), bold, italic) {
                 return Ok(f);
@@ -666,6 +697,12 @@ impl Fonts {
                     }
                 }
             }
+        }
+        if hit.is_none() && self.strict {
+            return Err(format!(
+                "no installed font has the character {c} (U+{:04X})",
+                c as u32
+            ));
         }
         let (f, g) = hit.unwrap_or_else(|| {
             if !self.missing.contains(&c) && self.missing.len() < 10_000 {

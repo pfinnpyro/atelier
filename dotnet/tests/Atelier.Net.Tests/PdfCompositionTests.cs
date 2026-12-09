@@ -80,6 +80,169 @@ public class PdfCompositionTests
     }
 
     [Fact]
+    public void FirstPageLetterheadFieldsAndParagraphRulesReachTheEngine()
+    {
+        var letterhead = new PdfTable
+        {
+            ColumnCount = 2, ColumnWidths = [200, 100], Indent = -4,
+            Rows =
+            [
+                new([
+                    new() { Blocks = [new PdfParagraph("Letterhead")], Shading = 0x00FF00 },
+                    new() { Blocks = [new PdfParagraph("Logo")], VerticalAlignment = PdfVerticalAlignment.Middle },
+                ]) { Height = 60, HeightRule = PdfRowHeightRule.Exactly, KeepTogether = true },
+            ],
+        };
+        var composed = PdfConversion.Compose(new()
+        {
+            Sections =
+            [
+                new()
+                {
+                    Width = 400, Height = 400, Margins = new(30), HeaderDistance = 8,
+                    Headers = new() { FirstPage = [letterhead], Default = [new PdfParagraph("Running head")] },
+                    Footers = new()
+                    {
+                        Default =
+                        [
+                            new PdfParagraph
+                            {
+                                Runs = [new("Page "), PdfTextRun.PageNumber(), new(" of "), PdfTextRun.PageCount()],
+                                Format = new() { Alignment = PdfAlignment.Right },
+                            },
+                        ],
+                    },
+                    Blocks =
+                    [
+                        new PdfParagraph
+                        {
+                            Runs = [new("Item	Price"), new("Old") { Strikethrough = true, CharacterSpacing = 0.5 }],
+                            Format = new()
+                            {
+                                KeepWithNext = true, Shading = 0xFF0000,
+                                TabStops = [new(250, PdfTabAlignment.Right, PdfTabLeader.Dots)],
+                                BottomBorder = new(4, 0x0000FF), BorderSpacing = 2,
+                                LineSpacingRule = PdfLineSpacingRule.Exactly, LineSpacing = 16,
+                            },
+                        },
+                        new PdfParagraph { Runs = [new("Next")], Format = new() { PageBreakBefore = true } },
+                    ],
+                },
+            ],
+        });
+
+        using var doc = PdfDocument.Open(composed.Bytes);
+        Assert.Equal(2, doc.PageCount);
+        var pages = Enumerable.Range(0, 2).Select(i => doc.GetPage(i).Render(Pixels)).ToArray();
+        Assert.True(HasColor(pages[0], 0, 255, 0));
+        Assert.False(HasColor(pages[1], 0, 255, 0));
+        Assert.True(HasColor(pages[0], 255, 0, 0));
+        Assert.True(HasColor(pages[0], 0, 0, 255));
+
+        var first = doc.GetPage(0).ExtractText();
+        var second = doc.GetPage(1).ExtractText();
+        Assert.Contains("Letterhead", first.Text);
+        Assert.DoesNotContain("Running head", first.Text);
+        Assert.Contains("Running head", second.Text);
+        var footer = Assert.Single(first.Lines, line => line.Text == "Page 1 of 2");
+        Assert.Equal("Page 2 of 2", Assert.Single(second.Lines, line => line.Text.StartsWith("Page ")).Text);
+        Assert.InRange(footer.X + footer.Width, 360, 370.5); // right-aligned to the 30 pt margin
+        Assert.True(footer.Y < 30);
+        var headLine = Assert.Single(first.Lines, line => line.Text == "Letterhead");
+        Assert.InRange(headLine.X, 29, 31.5); // the -4 pt indent cancels the 4 pt cell padding, as MigraDoc does
+    }
+
+    [Fact]
+    public void StrictFontsEmbedEveryAllowedFamilyAndRefuseSubstitution()
+    {
+        PdfComposition Make(string font, bool strict) => new()
+        {
+            Font = font, StrictFonts = strict,
+            Sections =
+            [
+                new()
+                {
+                    Blocks =
+                    [
+                        new PdfParagraph
+                        {
+                            Runs =
+                            [
+                                new("Regular "), new("Bold ") { Bold = true }, new("Italic ") { Italic = true },
+                                new("Both") { Bold = true, Italic = true },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+        if (OperatingSystem.IsWindows())
+        {
+            string[] allowed =
+            [
+                "Arial", "Times New Roman", "Courier New", "Georgia", "Verdana", "Tahoma", "Calibri", "Cambria",
+                "Trebuchet MS", "Segoe UI",
+            ];
+            foreach (var family in allowed)
+                Assert.Empty(PdfConversion.Compose(Make(family, strict: true)).Warnings);
+        }
+        Assert.NotEmpty(PdfConversion.Compose(Make("No Such Font", strict: false)).Warnings);
+        var error = Assert.Throws<AtelierException>(() => PdfConversion.Compose(Make("No Such Font", strict: true)));
+        Assert.Contains("No Such Font", error.Message);
+    }
+
+    [Fact]
+    public void FramesPlaceTextRulesAndBoxesOnChosenPages()
+    {
+        PdfComposition Make(double frameHeight) => new()
+        {
+            Sections =
+            [
+                new()
+                {
+                    Width = 400, Height = 400, Margins = new(30),
+                    Frames =
+                    [
+                        new()
+                        {
+                            X = 250, Y = 10, Width = 120, Height = frameHeight, Fill = 0x00FF00,
+                            Border = new(3, 0x0000FF),
+                            Blocks = [new PdfParagraph { Runs = [new("Canvas "), PdfTextRun.PageNumber()] }],
+                        },
+                        new() { Pages = PdfFramePages.FirstPage, X = 10, Y = 380, Width = 380, Height = 4, Fill = 0xFF0000 },
+                    ],
+                    Blocks = [new PdfParagraph("One"), new PdfParagraph { Runs = [new("Two")], Format = new() { PageBreakBefore = true } }],
+                },
+            ],
+        };
+        using var doc = PdfDocument.Open(PdfConversion.Compose(Make(30)).Bytes);
+        Assert.Equal(2, doc.PageCount);
+        for (int i = 0; i < 2; i++)
+        {
+            var line = Assert.Single(doc.GetPage(i).ExtractText().Lines, l => l.Text.StartsWith("Canvas"));
+            Assert.Equal($"Canvas {i + 1}", line.Text);
+            Assert.InRange(line.X, 249.5, 252);
+            Assert.InRange(400 - line.Y, 10, 30); // baseline inside the frame, measured from the top
+        }
+        var pages = Enumerable.Range(0, 2).Select(i => doc.GetPage(i).Render(Pixels)).ToArray();
+        Assert.All(pages, page => Assert.True(HasColor(page, 0, 255, 0) && HasColor(page, 0, 0, 255)));
+        Assert.True(HasColor(pages[0], 255, 0, 0));
+        Assert.False(HasColor(pages[1], 255, 0, 0));
+        Assert.Throws<AtelierException>(() => PdfConversion.Compose(Make(4)));
+    }
+
+    [Fact]
+    public void ComposingTheSameInputTwiceGivesIdenticalBytes()
+    {
+        PdfComposition Make() => new()
+        {
+            Title = "Repeatable",
+            Sections = [new() { Footer = new PdfParagraph { Runs = [PdfTextRun.PageNumber()] }, Blocks = [new PdfParagraph("Same")] }],
+        };
+        Assert.Equal(PdfConversion.Compose(Make()).Bytes, PdfConversion.Compose(Make()).Bytes);
+    }
+
+    [Fact]
     public void FlowingImageFitsItsBoxAndKeepsTransparency()
     {
         var composed = PdfConversion.Compose(new()

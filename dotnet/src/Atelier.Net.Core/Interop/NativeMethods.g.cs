@@ -141,6 +141,27 @@ namespace Atelier.Interop
         internal static extern AtelierStatus atelier_measure_text(byte* text, nuint text_len, byte* font, nuint font_len, double size, double* advance, AtelierBytes* warnings);
 
         /// <summary>
+        ///  Measures an unwrapped line like [`atelier_measure_text`], in the face `style` selects:
+        ///  bit 0 bold, bit 1 italic. Other bits must be clear.
+        ///
+        ///  # Safety
+        ///  Inputs are readable for their lengths; the distinct outputs are null or writable.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_measure_text_styled", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_measure_text_styled(byte* text, nuint text_len, byte* font, nuint font_len, double size, uint style, double* advance, AtelierBytes* warnings);
+
+        /// <summary>
+        ///  Extracts a page's visible and invisible text as JSON: the plain text and its lines, each
+        ///  with its first glyph's left edge and baseline, its width, font size and font, in
+        ///  unrotated PDF points. Lines follow content order.
+        ///
+        ///  # Safety
+        ///  `doc` is null or live and `out` is null or writable.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_page_text", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_page_text(AtelierDocument* doc, uint index, AtelierBytes* @out);
+
+        /// <summary>
         ///  Reports inherited geometry as well as effective clipping and rotation.
         ///
         ///  # Safety

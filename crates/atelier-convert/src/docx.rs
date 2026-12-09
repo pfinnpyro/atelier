@@ -1234,6 +1234,7 @@ impl<'a> Reader<'a> {
                 exact: h.and_then(|h| h.attr("hRule")) == Some("exact"),
                 header: flag("tblHeader"),
                 whole: flag("cantSplit"),
+                keep_with: 0,
                 cells: Vec::new(),
             };
             let mut cells = Vec::new();

@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 pub use composition::{Composition, Watermark, compose_pdf, watermark_tile};
 
-pub use report::{Report, measure_text, png_pdf, png_pdf_on_page, report_pdf};
+pub use report::{Report, measure_text, measure_text_styled, png_pdf, png_pdf_on_page, report_pdf};
 
 /// The extensions taken as Word documents.
 pub const WORD_EXTENSIONS: &[&str] = &["docx", "doc", "docm", "dotx", "dotm", "dot", "rtf", "odt"];
