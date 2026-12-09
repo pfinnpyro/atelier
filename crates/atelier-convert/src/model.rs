@@ -136,6 +136,14 @@ pub struct Label {
 }
 
 #[derive(Clone, Debug)]
+pub struct SignatureArea {
+    pub name: Option<Rc<str>>,
+    pub width: f64,
+    pub height: f64,
+    pub image: Option<Image>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Para {
     pub align: Align,
     pub left: f64,
@@ -154,6 +162,9 @@ pub struct Para {
     pub shade: Option<Rgb>,
     pub tabs: Vec<Tab>,
     pub label: Option<Label>,
+    pub gutter_label: Option<(Label, f64)>,
+    pub signature: Option<SignatureArea>,
+    pub origin: Option<String>,
     pub runs: Vec<Inline>,
     /// The paragraph mark, which gives an empty paragraph its height.
     pub mark: Rc<Char>,
@@ -179,6 +190,9 @@ impl Default for Para {
             shade: None,
             tabs: Vec::new(),
             label: None,
+            gutter_label: None,
+            signature: None,
+            origin: None,
             runs: Vec::new(),
             mark: Rc::new(Char::default()),
         }
@@ -291,6 +305,8 @@ pub struct Doc {
     pub sections: Vec<Section>,
     pub notes: Vec<Vec<Block>>,
     pub even_odd: bool,
+    /// Report invalid generated layout instead of clipping it.
+    pub strict_layout: bool,
     /// Space after one paragraph and before the next add up, where otherwise
     /// the larger of them is used.
     pub add_space: bool,

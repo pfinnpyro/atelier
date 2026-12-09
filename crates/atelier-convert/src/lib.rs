@@ -6,6 +6,7 @@
 //! document links to is opened.
 
 mod chart;
+mod composition;
 mod doc;
 mod docx;
 mod fonts;
@@ -23,6 +24,8 @@ mod zip;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+pub use composition::{Composition, Watermark, compose_pdf, watermark_tile};
 
 pub use report::{Report, measure_text, png_pdf, png_pdf_on_page, report_pdf};
 

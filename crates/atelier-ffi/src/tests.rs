@@ -242,3 +242,245 @@ fn shared_across_threads() {
     // SAFETY: all threads have finished.
     unsafe { atelier_document_free(doc) };
 }
+
+fn paragraph(text: &str, left: f64, first: f64) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "paragraph",
+        "runs": [{
+            "text": text, "bold": false, "italic": false, "underline": false,
+        }],
+        "format": {
+            "leftIndent": left, "rightIndent": 0, "firstLineIndent": first,
+            "spaceBefore": 0, "spaceAfter": 2, "lineSpacing": 1.1,
+        },
+    })
+}
+
+fn composed_fixture(blocks: Vec<serde_json::Value>, width: f64, height: f64) -> Document {
+    let request = serde_json::json!({
+        "title": "Composition geometry",
+        "font": "Arial",
+        "fontSize": 10,
+        "sections": [{
+            "width": width, "height": height,
+            "margins": { "top": 20, "left": 20, "bottom": 20, "right": 20 },
+            "blocks": blocks, "suppressWatermark": false,
+        }],
+    });
+    let pdf = composition::compose(&serde_json::to_vec(&request).unwrap()).unwrap();
+    Document::open(pdf.bytes).unwrap()
+}
+
+#[test]
+fn generated_indents_and_list_markers_follow_first_and_continuation_lines() {
+    let wrap = format!("D {}Z", "E ".repeat(100));
+    let doc = composed_fixture(
+        vec![
+            paragraph("A\na", 20.0, 0.0),
+            paragraph("B\nb", 20.0, 8.0),
+            paragraph("C\nc", 20.0, -8.0),
+            serde_json::json!({
+                "kind": "list", "levelIndent": 12,
+                "levels": [{"marker": 1, "start": 99, "bullet": ""}, {"marker": 4, "start": 1, "bullet": ""}],
+                "items": [
+                    {"level": 0, "paragraph": paragraph(&wrap, 4.0, 8.0)},
+                    {"level": 1, "paragraph": paragraph("F\nf", 4.0, 0.0)},
+                    {"level": 0, "paragraph": paragraph("G\ng", 4.0, -6.0)},
+                    {"level": 1, "paragraph": paragraph("H\nh", 4.0, 0.0)}
+                ],
+            }),
+        ],
+        175.0,
+        112.0,
+    );
+    let pages = doc.pages().unwrap();
+    assert!(pages.len() > 1);
+    let texts: Vec<_> = pages
+        .iter()
+        .map(|page| atelier_render::extract_text(&doc, page).unwrap())
+        .collect();
+    let x = |token| {
+        texts
+            .iter()
+            .flat_map(|text| &text.glyphs)
+            .find(|g| g.text == token)
+            .unwrap()
+            .baseline
+            .0
+            .x
+    };
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} vs {b}");
+    for (token, at) in [
+        ("A", 40.0),
+        ("a", 40.0),
+        ("B", 48.0),
+        ("b", 40.0),
+        ("C", 32.0),
+        ("c", 40.0),
+    ] {
+        close(x(token), at);
+    }
+    let mut continuation_pages = 0;
+    for text in &texts {
+        let mut previous_y = None;
+        let first_y = text
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.text == "D")
+            .map(|glyph| glyph.baseline.0.y);
+        for glyph in text.glyphs.iter().filter(|glyph| glyph.text == "E") {
+            let at = glyph.baseline.0;
+            if previous_y != Some(at.y) && first_y != Some(at.y) {
+                if previous_y.is_none() {
+                    continuation_pages += 1;
+                }
+                close(at.x, x("D") - 8.0);
+                previous_y = Some(at.y);
+            }
+        }
+    }
+    assert!(continuation_pages > 1);
+    close(x("F"), x("f"));
+    close(x("G") - x("g"), -6.0);
+    close(x("F"), x("H"));
+    let text = texts
+        .iter()
+        .map(|t| t.plain_text())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(text.matches("99.").count(), 1, "{text}");
+    assert_eq!(text.matches("100.").count(), 1, "{text}");
+    assert_eq!(text.matches("A.").count(), 2, "{text}");
+}
+
+#[test]
+fn generated_tables_split_rows_repeat_headings_and_keep_signature_widget_together() {
+    let cell = |blocks| {
+        serde_json::json!({
+            "blocks": blocks, "columnSpan": 1,
+            "padding": {"top": 3, "left": 4, "bottom": 3, "right": 4},
+            "borders": {},
+        })
+    };
+    let lines = (1..=26)
+        .map(|n| format!("TOKEN{n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let table = serde_json::json!({
+        "kind": "table", "columnCount": 1, "headerRows": 1,
+        "rows": [
+            {"cells": [cell(vec![paragraph("TABLEHEAD", 0.0, 0.0)])]},
+            {"cells": [cell(vec![paragraph(&lines, 0.0, 0.0)])]}
+        ]
+    });
+    let signature = serde_json::json!({
+        "kind": "signature", "caption": paragraph("SIGNER", 0.0, 0.0),
+        "fieldName": "Reviewer", "width": 85, "height": 35,
+    });
+    let doc = composed_fixture(vec![table, signature], 180.0, 160.0);
+    let pages = doc.pages().unwrap();
+    let texts: Vec<_> = pages
+        .iter()
+        .map(|page| {
+            atelier_render::extract_text(&doc, page)
+                .unwrap()
+                .plain_text()
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .filter(|text| text.contains("TABLEHEAD"))
+            .count()
+            >= 3,
+        "{texts:?}"
+    );
+    let joined = texts.join("\n");
+    for n in 1..=26 {
+        let token = format!("TOKEN{n:02}");
+        assert_eq!(joined.matches(&token).count(), 1, "{joined}");
+    }
+    let form = atelier_form::Form::load(&doc).unwrap().unwrap();
+    let [field] = form.fields.as_slice() else {
+        panic!("expected one signature field")
+    };
+    assert_eq!(field.name, "Reviewer");
+    assert_eq!(field.kind, atelier_form::FieldKind::Signature);
+    assert!(matches!(field.value, atelier_form::Value::None));
+    let [widget] = field.widgets.as_slice() else {
+        panic!("expected one signature widget")
+    };
+    assert!((widget.rect.width() - 85.0).abs() < 0.01);
+    assert!((widget.rect.height() - 35.0).abs() < 0.01);
+    assert!(widget.rect.y0 >= 20.0);
+    let index = texts
+        .iter()
+        .position(|text| text.contains("SIGNER"))
+        .unwrap();
+    let page = &pages[index];
+    let annotations = doc.get_key(&page.dict, b"Annots").unwrap();
+    assert!(
+        annotations
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.as_reference() == Some(widget.obj))
+    );
+}
+
+#[test]
+fn watermark_obeys_declared_certification_restrictions() {
+    let base = Document::open(sample()).unwrap();
+    let mut update = base.update();
+    let mut catalog = base.catalog().unwrap();
+    let certification = atelier_syntax::Parser::new(
+        b"<< /DocMDP << /Type /Sig /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>] >> >>",
+    ).parse_object().unwrap();
+    catalog.insert("Perms", certification);
+    update.set(ObjRef::new(1, 0), Object::Dict(catalog));
+    let restricted = Document::open(update.to_bytes().unwrap()).unwrap();
+    let request = br#"{"watermark":{"text":"DRAFT","font":"Arial","color":0,"bounds":{"x":0,"y":0,"width":1,"height":1},"opacity":0.5,"rotation":0,"foreground":true},"pageIndices":[1]}"#;
+    let error = composition::watermark(&restricted, request).err().unwrap();
+    assert_eq!(error.0, AtelierStatus::Unsupported);
+    assert!(error.1.contains("DocMDP"));
+}
+
+#[test]
+fn generated_tables_do_not_inherit_the_previous_tables_header() {
+    let cell = |text| {
+        serde_json::json!({
+            "cells": [{
+                "blocks": [paragraph(text, 0.0, 0.0)], "columnSpan": 1,
+                "padding": {"top": 3, "left": 4, "bottom": 3, "right": 4},
+                "borders": {},
+            }]
+        })
+    };
+    let doc = composed_fixture(
+        vec![
+            serde_json::json!({
+                "kind": "table", "columnCount": 1, "headerRows": 1,
+                "rows": [cell("FIRSTTABLE"), cell("Body")],
+            }),
+            serde_json::json!({
+                "kind": "table", "columnCount": 1, "headerRows": 0,
+                "rows": [cell("SECOND\nLine\nLine\nLine\nLine\nLine\nEND")],
+            }),
+        ],
+        180.0,
+        110.0,
+    );
+    let pages = doc.pages().unwrap();
+    assert!(pages.len() > 1);
+    let text = pages
+        .iter()
+        .map(|page| {
+            atelier_render::extract_text(&doc, page)
+                .unwrap()
+                .plain_text()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(text.matches("FIRSTTABLE").count(), 1, "{text}");
+    assert_eq!(text.matches("END").count(), 1, "{text}");
+}
