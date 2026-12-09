@@ -11,6 +11,8 @@
 //! - Page numbers start at 0.
 //! - A document handle can be used from several threads at once.
 
+mod composition;
+
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -436,7 +438,7 @@ fn utf8(bytes: &[u8]) -> Outcome<&str> {
         .map_err(|_| (AtelierStatus::InvalidArgument, "expected UTF-8 text".into()))
 }
 
-/// Converts Word-family input (0), report JSON (1), or a PNG page (2).
+/// Converts Word-family input (0), report JSON (1), a PNG page (2), or composition JSON (3).
 /// On success, PDF and UTF-8 JSON warnings are separately owned buffers.
 ///
 /// # Safety
@@ -457,7 +459,7 @@ pub unsafe extern "C" fn atelier_convert_pdf(
         if pdf.is_null() || pages.is_null() || warnings.is_null() {
             return invalid("missing conversion output");
         }
-        if len > 512 << 20 || (mode == 1 && len > 16 << 20) {
+        if len > 512 << 20 || (mode == 1 && len > 16 << 20) || (mode == 3 && len > 64 << 20) {
             return Err((
                 AtelierStatus::TooLarge,
                 "conversion input is too large".into(),
@@ -482,6 +484,7 @@ pub unsafe extern "C" fn atelier_convert_pdf(
                 .and_then(atelier_convert::report_pdf)
                 .map_err(conversion),
             2 => atelier_convert::png_pdf(input, width, height).map_err(conversion),
+            3 => composition::compose(input),
             _ => return invalid("unknown conversion mode"),
         }?;
         let messages = serde_json::to_vec(&result.warnings)
@@ -656,6 +659,35 @@ pub unsafe extern "C" fn atelier_document_review_stamp(
             .map_err(engine_error)?;
         let bytes = update.to_bytes().map_err(engine_error)?;
         let doc = Arc::new(doc.reopen(bytes).map_err(engine_error)?);
+        // SAFETY: checked above.
+        unsafe { write(out, Box::into_raw(Box::new(AtelierDocument { doc }))) }
+    })
+}
+
+/// Applies a watermark to selected pages or to the entire document.
+/// # Safety
+/// `doc` is live or null, input is readable for `len`, and `out` is writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_document_watermark(
+    doc: *const AtelierDocument,
+    request: *const u8,
+    len: usize,
+    out: *mut *mut AtelierDocument,
+) -> AtelierStatus {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { write(out, std::ptr::null_mut()) }?;
+        if len > 32 << 20 {
+            return Err((
+                AtelierStatus::TooLarge,
+                "watermark input is too large".into(),
+            ));
+        }
+        // SAFETY: forwarded from the caller.
+        let doc = unsafe { document(doc) }?;
+        // SAFETY: forwarded from the caller.
+        let request = unsafe { input(request, len) }?;
+        let doc = composition::watermark(doc, request)?;
         // SAFETY: checked above.
         unsafe { write(out, Box::into_raw(Box::new(AtelierDocument { doc }))) }
     })

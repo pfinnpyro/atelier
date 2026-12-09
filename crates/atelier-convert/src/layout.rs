@@ -45,6 +45,13 @@ pub enum Op {
         /// Measured from the page instead of from here.
         page: (bool, bool),
     },
+    Signature {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        name: Rc<str>,
+    },
     Link {
         x: f64,
         y: f64,
@@ -57,7 +64,10 @@ pub enum Op {
 impl Op {
     fn shift(&mut self, dx: f64, dy: f64) {
         match self {
-            Op::Text { x, y, .. } | Op::Rect { x, y, .. } | Op::Link { x, y, .. } => {
+            Op::Text { x, y, .. }
+            | Op::Rect { x, y, .. }
+            | Op::Link { x, y, .. }
+            | Op::Signature { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
@@ -96,6 +106,7 @@ struct CellStrip {
     valign: VAlign,
     /// The height of the rows a merged cell covers, with this one.
     tall: f64,
+    shade_full_span: bool,
     merge: Merge,
 }
 
@@ -108,6 +119,7 @@ struct RowStrip {
 }
 
 pub struct Page {
+    pub section: usize,
     pub width: f64,
     pub height: f64,
     pub ops: Vec<Op>,
@@ -535,6 +547,12 @@ impl Layout<'_> {
                 }
                 Inline::Image(im) => {
                     let id = self.picture(&im.data).unwrap_or(usize::MAX);
+                    if id == usize::MAX && self.doc.strict_layout {
+                        return Err(format!(
+                            "{}: unreadable image or image budget exceeded",
+                            p.origin.as_deref().unwrap_or("image")
+                        ));
+                    }
                     match im.place {
                         Some(at) => floats.push((id, im, at)),
                         None => {
@@ -558,6 +576,57 @@ impl Layout<'_> {
                     page: (at.from_page_x, at.from_page_y),
                 });
             }
+        }
+        if let Some(area) = &p.signature {
+            let mut ops = Vec::new();
+            let mut top = 0.0;
+            for strip in &strips {
+                top += strip.before;
+                paint(strip, &mut ops, 0.0, top);
+                top += strip.height;
+            }
+            if !p.runs.is_empty() {
+                top += 4.0;
+            } else {
+                top = 0.0;
+            }
+            if let Some(im) = &area.image {
+                let id = self.picture(&im.data).ok_or_else(|| {
+                    format!(
+                        "{}: unreadable signature image or image budget exceeded",
+                        p.origin.as_deref().unwrap_or("signature")
+                    )
+                })?;
+                ops.push(Op::Image {
+                    x: 0.0,
+                    y: top + area.height - im.height,
+                    w: im.width,
+                    h: im.height,
+                    id,
+                    page: (false, false),
+                });
+            }
+            if let Some(name) = &area.name {
+                ops.push(Op::Signature {
+                    x: 0.0,
+                    y: top,
+                    w: area.width,
+                    h: area.height,
+                    name: name.clone(),
+                });
+            }
+            ops.push(Op::Rect {
+                x: 0.0,
+                y: top + area.height,
+                w: area.width,
+                h: 0.65,
+                color: [0; 3],
+            });
+            strips = vec![Strip {
+                height: top + area.height + 0.65,
+                ops,
+                ..Default::default()
+            }];
         }
         let n = strips.len();
         if p.page_break {
@@ -712,6 +781,11 @@ impl Layout<'_> {
                             end = Some(opportunity.filter(|o| *o > start).unwrap_or(i));
                             break;
                         }
+                        if self.doc.strict_layout && !trailing && x + g.adv > right + 0.01 {
+                            return Err(
+                                "paragraph indentation leaves too little room for a glyph".into()
+                            );
+                        }
                         x += g.adv;
                         i += 1;
                         if trailing || matches!(g.c, '-' | '\u{2013}' | '\u{2014}') || cjk(g.c) {
@@ -756,6 +830,10 @@ impl Layout<'_> {
             }
             if !any || tall == 0.0 {
                 (asc, desc, tall) = mark;
+            } else if strips.is_empty() && p.gutter_label.is_some() {
+                asc = asc.max(mark.0);
+                desc = desc.max(mark.1);
+                tall = tall.max(mark.2);
             }
             let natural = tall.max(image_height + desc);
             let pad = (tall - asc - desc).max(0.0);
@@ -828,6 +906,24 @@ impl Layout<'_> {
                 break_before: pending.take(),
                 ..Strip::default()
             };
+            if strips.is_empty()
+                && let Some((label, left)) = &p.gutter_label
+            {
+                let mut marker = Vec::new();
+                self.glyphs(&label.text, &label.char, None, &mut marker)?;
+                let mut x = *left;
+                let positions: Vec<_> = marker
+                    .iter()
+                    .map(|item| {
+                        let at = x;
+                        if let Item::Glyph(glyph) = item {
+                            x += glyph.adv;
+                        }
+                        at
+                    })
+                    .collect();
+                self.draw(&marker, &positions, baseline, box_height, &mut s);
+            }
             self.draw(line, &xs, baseline, box_height, &mut s);
             for (from, to, c, style) in leaders {
                 let (face, gid) = self.fonts.glyph(&style.font, style.bold, style.italic, c)?;
@@ -1124,6 +1220,7 @@ impl Layout<'_> {
                     shade: c.shade,
                     valign: c.valign,
                     tall: 0.0,
+                    shade_full_span: self.doc.strict_layout && c.merge == Merge::Start,
                     merge: c.merge,
                 });
                 col += span(c);
@@ -1161,7 +1258,30 @@ impl Layout<'_> {
             rows[from].1.cells[cell].tall = tall;
             // The bottom border belongs to the last row's continuation.
             if to > from {
-                rows[from].1.cells[cell].borders[2] = None;
+                let bottom = rows[from].1.cells[cell].borders[2].take();
+                if self.doc.strict_layout {
+                    let start = &rows[from].1.cells[cell];
+                    let (x, left, right) = (start.x, start.borders[1], start.borders[3]);
+                    for (i, (_, row, _)) in rows[from + 1..=to].iter_mut().enumerate() {
+                        if let Some(next) = row
+                            .cells
+                            .iter_mut()
+                            .find(|c| c.x == x && c.merge == Merge::Continue)
+                        {
+                            next.borders[1] = left;
+                            next.borders[3] = right;
+                            if from + i + 1 == to {
+                                next.borders[2] = bottom;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.doc.strict_layout {
+            let header_count = rows.iter().take_while(|row| row.1.header).count();
+            for (index, (_, _, keep)) in rows.iter_mut().take(header_count).enumerate() {
+                *keep |= index + 1 < header_count || header_count < t.rows.len();
             }
         }
         Ok(rows
@@ -1205,7 +1325,7 @@ fn paint(s: &Strip, out: &mut Vec<Op>, x: f64, y: f64) {
                 x: x + c.x,
                 y,
                 w: c.w,
-                h: s.height,
+                h: if c.shade_full_span { tall } else { s.height },
                 color,
             });
         }
@@ -1230,6 +1350,21 @@ fn paint(s: &Strip, out: &mut Vec<Op>, x: f64, y: f64) {
         }
         border_ops(&b, x + c.x, y, c.w, s.height, out);
     }
+}
+
+/// Space needed to start a splittable row with the first strip of each cell.
+fn row_start(strip: &Strip, row: &RowStrip) -> f64 {
+    row.cells
+        .iter()
+        .map(|cell| {
+            let content = cell
+                .strips
+                .first()
+                .map_or(0.0, |line| line.before + line.height);
+            cell.pad[0] + cell.pad[2] + content
+        })
+        .fold(1.0, f64::max)
+        .min(strip.height)
 }
 
 /// Cuts a row at a height: what fits, and what is left.
@@ -1307,6 +1442,7 @@ struct Pager<'a, 'b> {
     column: usize,
     /// The top of the columns, lower down after a continuous break.
     top: f64,
+    bottom: f64,
     y: f64,
     lowest: f64,
     /// Whether the column was reached by overflow, with nothing on it yet.
@@ -1333,8 +1469,12 @@ impl Pager<'_, '_> {
     }
 
     fn floor(&self) -> f64 {
-        let s = self.section();
-        s.height - s.margin[2] - self.now.notes_height
+        let bottom = if self.l.doc.strict_layout {
+            self.bottom
+        } else {
+            self.section().height - self.section().margin[2]
+        };
+        bottom - self.now.notes_height
     }
 
     fn notes(&mut self, ids: &[usize]) -> Result<(Vec<Strip>, f64, Vec<usize>), String> {
@@ -1375,7 +1515,7 @@ impl Pager<'_, '_> {
         self.done.push(std::mem::replace(&mut self.now, next));
         self.column = 0;
         self.l.page = self.now.number;
-        self.top = self.body_top();
+        self.set_body_bounds()?;
         self.y = self.top;
         self.lowest = self.top;
         self.fresh = true;
@@ -1383,8 +1523,8 @@ impl Pager<'_, '_> {
         Ok(())
     }
 
-    /// The body starts below a header taller than the top margin.
-    fn body_top(&mut self) -> f64 {
+    /// Keeps the flow area clear of repeating banners in generated documents.
+    fn set_body_bounds(&mut self) -> Result<(), String> {
         // Borrowed through the document, not cloned: a section holds all of
         // its blocks, and copying them for every page made long documents
         // take time in the square of their length.
@@ -1398,14 +1538,29 @@ impl Pager<'_, '_> {
             self.now.number,
         );
         let width = s.width - s.margin[1] - s.margin[3];
-        let tall = h
-            .and_then(|b| self.l.blocks(&b.blocks, width, 0).ok())
-            .map_or(0.0, |v| full(&v));
-        if tall > 0.0 {
+        let tall = match h.map(|b| self.l.blocks(&b.blocks, width, 0)) {
+            Some(Ok(strips)) => full(&strips),
+            Some(Err(error)) if doc.strict_layout => return Err(error),
+            _ => 0.0,
+        };
+        self.top = if tall > 0.0 {
             s.margin[0].max(s.header_at + tall)
         } else {
             s.margin[0]
+        };
+        self.bottom = s.height - s.margin[2];
+        if doc.strict_layout {
+            if let Some(footer) =
+                banner(&s.footers, s, doc.even_odd, self.now.first, self.now.number)
+            {
+                let height = full(&self.l.blocks(&footer.blocks, width, 0)?);
+                self.bottom = self.bottom.min(s.height - s.footer_at - height);
+            }
+            if self.bottom <= self.top {
+                return Err("repeating banners leave no room for page content".into());
+            }
         }
+        Ok(())
     }
 
     fn next_column(&mut self) -> Result<(), String> {
@@ -1423,7 +1578,11 @@ impl Pager<'_, '_> {
 
     fn place(&mut self, strips: Vec<Strip>) -> Result<(), String> {
         let mut queue: std::collections::VecDeque<Strip> = strips.into();
+        let strict = self.l.doc.strict_layout;
         while let Some(s) = queue.pop_front() {
+            if strict && s.row.as_ref().is_some_and(|row| row.first) {
+                self.head.clear();
+            }
             match s.break_before {
                 Some(Break::Page) => {
                     self.next_page()?;
@@ -1445,10 +1604,10 @@ impl Pager<'_, '_> {
                         break;
                     }
                     group += n.before;
-                    group += if n.row.as_ref().is_some_and(|r| r.splits) {
-                        n.height.min(40.0)
-                    } else {
-                        n.height
+                    group += match n.row.as_ref().filter(|r| r.splits) {
+                        Some(row) if strict => row_start(n, row),
+                        Some(_) => n.height.min(40.0),
+                        None => n.height,
                     };
                     if !n.keep {
                         break;
@@ -1456,15 +1615,39 @@ impl Pager<'_, '_> {
                 }
             }
             let room = self.floor() - self.y;
-            let page = self.floor() - self.section().margin[0];
+            let page = self.floor()
+                - if strict {
+                    self.top
+                } else {
+                    self.section().margin[0]
+                };
+            let group_on_fresh_page = group - if strict { before } else { 0.0 };
+            if strict
+                && s.row.as_ref().is_some_and(|row| row.header)
+                && group_on_fresh_page > page + 0.1
+            {
+                return Err("the repeating table header and the start of its first row cannot fit on a page".into());
+            }
+            if strict
+                && s.row
+                    .as_ref()
+                    .is_some_and(|row| row.cells.iter().any(|cell| cell.merge == Merge::Start))
+                && group_on_fresh_page > page + 0.1
+            {
+                return Err("a group of merged table rows cannot fit on a page".into());
+            }
             let alone = before + s.height + notes_h;
-            let fits = if group <= page {
+            let fits = if group_on_fresh_page <= page + if strict { 0.1 } else { 0.0 } {
                 group <= room + 0.1
             } else {
                 alone <= room + 0.1
             };
             if !fits {
-                let parts = split(&s, room - before).filter(|_| room > 24.0);
+                let parts = if strict || room > 24.0 {
+                    split(&s, room - before)
+                } else {
+                    None
+                };
                 if let Some((a, b)) = parts {
                     queue.push_front(b);
                     let mut a = a;
@@ -1487,13 +1670,19 @@ impl Pager<'_, '_> {
                     }
                     let mut s = s;
                     s.break_before = None;
-                    if !rep || s.height < self.floor() - self.y {
+                    if strict || !rep || s.height < self.floor() - self.y {
                         queue.push_front(s);
                         continue;
                     }
                     queue.push_front(s);
                     self.head.clear();
                     continue;
+                }
+                if strict {
+                    return Err(
+                        "a block or table row cannot fit on a fresh page with its repeating header"
+                            .into(),
+                    );
                 }
                 // Too tall for any page: it is cut off at the foot.
                 self.l
@@ -1576,6 +1765,7 @@ fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String
         },
         column: 0,
         top: 0.0,
+        bottom: 0.0,
         y: 0.0,
         lowest: 0.0,
         fresh: false,
@@ -1611,7 +1801,7 @@ fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String
                 pager.now.number = n;
                 pager.l.page = n;
             }
-            pager.top = pager.body_top();
+            pager.set_body_bounds()?;
             pager.y = pager.top;
             pager.lowest = pager.top;
             pager.fresh = false;
@@ -1682,6 +1872,7 @@ fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String
             }
         }
         pages.push(Page {
+            section: open.section,
             width: s.width,
             height: s.height,
             ops,

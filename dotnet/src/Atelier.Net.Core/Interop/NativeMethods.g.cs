@@ -113,7 +113,7 @@ namespace Atelier.Interop
         internal static extern AtelierStatus atelier_document_export(AtelierDocument* doc, int mode, byte* user, nuint user_len, byte* owner, nuint owner_len, int permissions, AtelierBytes* @out);
 
         /// <summary>
-        ///  Converts Word-family input (0), report JSON (1), or a PNG page (2).
+        ///  Converts Word-family input (0), report JSON (1), a PNG page (2), or composition JSON (3).
         ///  On success, PDF and UTF-8 JSON warnings are separately owned buffers.
         ///
         ///  # Safety
@@ -158,6 +158,14 @@ namespace Atelier.Interop
         /// </summary>
         [DllImport(__DllName, EntryPoint = "atelier_document_review_stamp", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern AtelierStatus atelier_document_review_stamp(AtelierDocument* doc, uint index, AtelierClip bounds, uint rgb, byte* text, nuint len, AtelierDocument** @out);
+
+        /// <summary>
+        ///  Applies a watermark to selected pages or to the entire document.
+        ///  # Safety
+        ///  `doc` is live or null, input is readable for `len`, and `out` is writable or null.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_document_watermark", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_document_watermark(AtelierDocument* doc, byte* request, nuint len, AtelierDocument** @out);
 
         /// <summary>
         ///  Draws a clipped polyline (positive stroke width) or a filled polygon (zero width).

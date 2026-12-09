@@ -7,10 +7,10 @@ packages or use `Atelier.Net` for all of them.
 | --- | --- | --- |
 | `Atelier.Net.Core` | `Atelier` | Open PDFs, inspect document facts and page geometry |
 | `Atelier.Net.Rendering` | `Atelier.Rendering` | Render pages to bitmaps or caller-owned buffers |
-| `Atelier.Net.Editing` | `Atelier.Editing` | Create blank pages, merge, append, stamp, and draw clipped overlays |
+| `Atelier.Net.Editing` | `Atelier.Editing` | Create blank pages, merge, append, add watermarks and stamps, and draw clipped overlays |
 | `Atelier.Net.Export` | `Atelier.Export` | Export current PDF bytes to memory, streams, or files |
 | `Atelier.Net.Security` | `Atelier.Security` | Open with passwords, inspect permissions, export with or without encryption |
-| `Atelier.Net.Conversion` | `Atelier.Conversion` | Convert Word-family files and create PDF charts and reports |
+| `Atelier.Net.Conversion` | `Atelier.Conversion` | Compose PDFs, export editable Word documents, and convert Word-family input |
 | `Atelier.Net.Intake` | `Atelier.Intake` | Inspect and render uploads in a separate Atelier CLI process |
 
 Rendering, editing, export, security, and conversion each depend only on
@@ -91,6 +91,128 @@ supports paragraphs, repeating headers and footers, font selection with fallback
 paginating tables with repeated column headings, and explicit section breaks.
 `MeasureText` returns unwrapped glyph advance and font warnings. The PNG API
 preserves transparency. Invoice and SDS template parity still needs testing.
+
+### Compose a PDF
+
+```csharp
+using Atelier;
+using Atelier.Conversion;
+using Atelier.Editing;
+using Atelier.Export;
+using Atelier.Rendering;
+
+var result = PdfConversion.Compose(new PdfComposition
+{
+    Title = "Shipment approval",
+    Watermark = new PdfWatermark { Text = "DRAFT", Rotation = -35, Opacity = 0.2 },
+    Sections =
+    [
+        new PdfSection
+        {
+            Header = new PdfParagraph("Shipment approval"),
+            Footer = new PdfParagraph("Warehouse copy"),
+            Blocks =
+            [
+                new PdfImage(File.ReadAllBytes("logo.png"), width: 120, height: 40),
+                new PdfParagraph("Check the shipment before signing.")
+                {
+                    Format = new PdfParagraphFormat { LeftIndent = 24, FirstLineIndent = -12 },
+                },
+                new PdfList
+                {
+                    Levels = [new PdfListLevel { Marker = PdfListMarker.Decimal }],
+                    Items =
+                    [
+                        new PdfListItem(0, new PdfParagraph("Check quantities.")),
+                        new PdfListItem(1, new PdfParagraph("Compare each item to the manifest.")),
+                    ],
+                },
+                new PdfTable
+                {
+                    ColumnCount = 2,
+                    ColumnWeights = [3, 1],
+                    HeaderRows = 1,
+                    Rows =
+                    [
+                        new PdfTableRow([
+                            new PdfTableCell { Blocks = [new PdfParagraph("Item")], Shading = 0xE6ECF2 },
+                            new PdfTableCell { Blocks = [new PdfParagraph("Quantity")], Shading = 0xE6ECF2 },
+                        ]),
+                        new PdfTableRow([
+                            new PdfTableCell
+                            {
+                                Blocks = [new PdfParagraph { Runs = [new PdfTextRun("Part A") { Bold = true }] }],
+                                Borders = new PdfCellBorders { Bottom = new PdfCellBorder(0.5) },
+                            },
+                            new PdfTableCell { Blocks = [new PdfParagraph("12")] },
+                        ]),
+                    ],
+                },
+                new PdfSignatureBlock { Caption = new PdfParagraph("Approved by"), FieldName = "Approver" },
+            ],
+        },
+    ],
+});
+
+using var pdf = PdfDocument.Open(result.Bytes);
+RenderedPage preview = pdf.GetPage(0).Render(new RenderOptions { Dpi = 96 });
+pdf.Save("approval.pdf");
+
+using var review = pdf.WithWatermark(new PdfWatermark { Text = "REVIEW", Opacity = 0.15 }, [0]);
+review.Save("approval-review.pdf");
+```
+
+Composition flows blocks across pages in order. Each section starts a page and can
+set its own size, margins, repeating header and footer, and watermark. Images
+preserve aspect ratio, and PNGs keep their transparency. Use positive first-line
+offsets for first-line indents and negative offsets for hanging indents. List
+levels start at zero, and a list can go 32 levels deep. Table cells can contain
+paragraphs, lists, images, and one level of nested tables. Use `FieldName` to generate a named unsigned
+signature field for a PDF viewer or signing service. A signature block can also
+print a signature line and an optional image.
+
+Watermark rectangles use fractions from the top left of the visible page.
+`WithWatermark` accepts zero-based page indices and defaults to all pages.
+It returns a separate document under the same encryption and signature write
+policy as other edits. `Compose` and `WithWatermark` require the matching
+updated Atelier native library.
+
+### Margins, table alignment, and Word export
+
+Set `PdfComposition.Margins` for document-wide page margins in points. A
+section can override any four edges with its own `PdfThickness`. Set
+`PdfTable.ColumnAlignments` to control text and image alignment per column.
+A cell can override the alignment of its starting column. A paragraph can
+override the alignment it inherits from its cell.
+
+```csharp
+var docx = WordExport.ToDocx(composition);
+File.WriteAllBytes("approval.docx", docx.Bytes);
+
+var doc = await WordExport.ToDocAsync(composition, absoluteSofficePath);
+File.WriteAllBytes("approval.doc", doc.Bytes);
+```
+
+Word export uses the composition source. It writes editable paragraphs,
+numbered lists, tables, and section geometry. Word paginates the content using
+its own layout. PDF signature fields export as printable signature areas,
+with a warning in the result. Binary `.doc` export requires an installed copy
+of LibreOffice and uses its Word 97–2003 writer. The executable path must be
+absolute. [LibreOffice conversion filters](https://help.libreoffice.org/latest/en-US/text/shared/guide/convertfilters.html)
+
+Set `PdfTextRun.Hyperlink` to add a clickable link in the PDF and Word
+exports. Embed QR codes with `PdfImage` using a lossless PNG that includes
+its quiet zone. The single-page showcase includes both a link and a QR code
+for the same example URL.
+
+The [composition showcase](samples/CompositionShowcase/Program.cs) writes the
+sample PDF, one PNG per page at 144 DPI, and an editable DOCX. Pass the optional
+LibreOffice path to also write DOC.
+
+```text
+dotnet run --project dotnet/samples/CompositionShowcase -c Release -- ./showcase-output
+dotnet run --project dotnet/samples/CompositionShowcase -c Release -- --single-page ./brief-output
+```
 
 ### Security and intake
 

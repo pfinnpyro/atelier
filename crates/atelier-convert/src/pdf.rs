@@ -267,7 +267,7 @@ fn drawing(v: &Vector, out: &Output) -> String {
 }
 
 /// Only links that cannot run anything are kept.
-fn safe(url: &str) -> bool {
+pub(crate) fn safe(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
     ["http://", "https://", "mailto:", "ftp://", "tel:"]
         .iter()
@@ -418,6 +418,7 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
                         flip(y + h)
                     );
                 }
+                Op::Signature { .. } => {}
                 Op::Link {
                     x,
                     y,

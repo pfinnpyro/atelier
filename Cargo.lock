@@ -445,6 +445,7 @@ dependencies = [
  "atelier-font",
  "atelier-render",
  "atelier-syntax",
+ "base64",
  "serde",
 ]
 
@@ -462,6 +463,7 @@ dependencies = [
  "atelier-render",
  "atelier-syntax",
  "csbindgen",
+ "serde",
  "serde_json",
 ]
 

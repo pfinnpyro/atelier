@@ -67,6 +67,13 @@ public static unsafe class PdfConversion
         return Convert(1, JsonSerializer.SerializeToUtf8Bytes(report, ConversionJsonContext.Default.PdfReport));
     }
 
+    /// <summary>Composes a PDF from typed flowing content and page settings.</summary>
+    public static PdfConversionResult Compose(PdfComposition composition)
+    {
+        ArgumentNullException.ThrowIfNull(composition);
+        return Convert(3, JsonSerializer.SerializeToUtf8Bytes(composition, ConversionJsonContext.Default.PdfComposition));
+    }
+
     private static PdfConversionResult Convert(int mode, ReadOnlySpan<byte> data, double width = 0, double height = 0)
     {
         fixed (byte* input = data)
@@ -130,5 +137,6 @@ public sealed class PdfReportSection
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(PdfReport))]
+[JsonSerializable(typeof(PdfComposition))]
 [JsonSerializable(typeof(string[]))]
 internal partial class ConversionJsonContext : JsonSerializerContext { }
