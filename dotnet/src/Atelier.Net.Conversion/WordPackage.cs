@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.IO.Compression;
 using System.Xml.Linq;
+using Atelier;
+using Atelier.Rendering;
 
 namespace Atelier.Conversion;
 
@@ -118,6 +120,7 @@ internal sealed class WordPackage(PdfComposition composition)
         PdfImage image => [ImageParagraph(part, image, width, inherited)],
         PdfTable table when depth < 2 => [Table(part, table, width, depth)],
         PdfSignatureBlock signature when depth == 0 => Signature(part, signature, width),
+        PdfCanvas canvas => [CanvasParagraph(part, canvas, width, inherited)],
         _ => throw new ArgumentException("Unsupported Word block."),
     };
 
@@ -362,10 +365,46 @@ internal sealed class WordPackage(PdfComposition composition)
         Element("p", align is { } selected ? Element("pPr", Value("jc", Align(selected))) : null,
             Picture(part, image.Data, Math.Min(width, image.Width), image.Height));
 
-    private XElement Picture(Part part, byte[] bytes, double width, double height, PdfWatermark? mark = null,
-        double pageWidth = 0, double pageHeight = 0)
+    private XElement CanvasParagraph(Part part, PdfCanvas canvas, double width, PdfAlignment? align)
     {
-        var (pixelsX, pixelsY, extension) = ImageDimensions(bytes);
+        if (!double.IsFinite(canvas.Width) || !double.IsFinite(canvas.Height) || canvas.Width <= 0
+            || canvas.Height <= 0 || canvas.Width > width)
+            throw new ArgumentException("Invalid or too-wide Word canvas.");
+        var standalone = PdfConversion.Compose(new PdfComposition
+        {
+            Title = composition.Title,
+            Font = composition.Font,
+            FontSize = composition.FontSize,
+            StrictFonts = composition.StrictFonts,
+            Margins = new PdfThickness(0),
+            Sections =
+            [
+                new PdfSection
+                {
+                    Width = canvas.Width,
+                    Height = canvas.Height + 72,
+                    Margins = new PdfThickness(0),
+                    Blocks = [canvas],
+                },
+            ],
+        });
+        using var doc = PdfDocument.Open(standalone.Bytes);
+        var rendered = doc.GetPage(0).Render(new RenderOptions
+        {
+            Dpi = 144,
+            Format = PdfPixelFormat.Rgba8,
+        });
+        byte[] png = EncodePng(rendered.Width, rendered.Height, rendered.Stride, rendered.Pixels);
+        return Element("p", align is { } selected ? Element("pPr", Value("jc", Align(selected))) : null,
+            Picture(part, png, canvas.Width, canvas.Height, knownWidth: rendered.Width, knownHeight: rendered.Height));
+    }
+
+    private XElement Picture(Part part, byte[] bytes, double width, double height, PdfWatermark? mark = null,
+        double pageWidth = 0, double pageHeight = 0, int knownWidth = 0, int knownHeight = 0)
+    {
+        var (pixelsX, pixelsY, extension) = knownWidth > 0 && knownHeight > 0
+            ? (knownWidth, knownHeight, "png")
+            : ImageDimensions(bytes);
         double angle = (mark?.Rotation ?? 0) % 360 * Math.PI / 180;
         double boundingWidth = Math.Abs(Math.Cos(angle)) * pixelsX + Math.Abs(Math.Sin(angle)) * pixelsY;
         double boundingHeight = Math.Abs(Math.Sin(angle)) * pixelsX + Math.Abs(Math.Cos(angle)) * pixelsY;
@@ -433,10 +472,56 @@ internal sealed class WordPackage(PdfComposition composition)
                 new XAttribute("style", $"font-family:'{font}';font-size:1pt"), new XAttribute("string", mark.Text)))));
     }
 
+    private static byte[] EncodePng(int width, int height, int stride, byte[] pixels)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+        Span<byte> header = stackalloc byte[13];
+        header.Clear();
+        BinaryPrimitives.WriteInt32BigEndian(header, width);
+        BinaryPrimitives.WriteInt32BigEndian(header[4..], height);
+        header[8] = 8;
+        header[9] = 6;
+        WritePngChunk(stream, "IHDR"u8, header);
+        using var data = new MemoryStream();
+        using (var zlib = new ZLibStream(data, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            for (int y = 0; y < height; y++)
+            {
+                zlib.WriteByte(0);
+                zlib.Write(pixels, y * stride, width * 4);
+            }
+        }
+        WritePngChunk(stream, "IDAT"u8, data.GetBuffer().AsSpan(0, (int)data.Length));
+        WritePngChunk(stream, "IEND"u8, []);
+        return stream.ToArray();
+    }
+
+    private static void WritePngChunk(Stream stream, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
+    {
+        Span<byte> number = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(number, data.Length);
+        stream.Write(number);
+        stream.Write(type);
+        uint crc = UpdatePngCrc(UpdatePngCrc(uint.MaxValue, type), data);
+        BinaryPrimitives.WriteUInt32BigEndian(number, ~crc);
+        stream.Write(number);
+    }
+
+    private static uint UpdatePngCrc(uint crc, ReadOnlySpan<byte> data)
+    {
+        foreach (byte value in data)
+        {
+            crc ^= value;
+            for (int bit = 0; bit < 8; bit++)
+                crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xEDB88320u : 0u);
+        }
+        return crc;
+    }
+
     private static (int Width, int Height, string Extension) ImageDimensions(ReadOnlySpan<byte> bytes)
     {
-        if (bytes.Length >= 24 && bytes[..8].SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })
-            && bytes[12..16].SequenceEqual("IHDR"u8))
+        if (bytes.Length >= 24 && bytes[..8].SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
         {
             int width = BinaryPrimitives.ReadInt32BigEndian(bytes[16..]);
             int height = BinaryPrimitives.ReadInt32BigEndian(bytes[20..]);

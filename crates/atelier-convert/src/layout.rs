@@ -17,6 +17,7 @@ const MAX_PAGES: usize = 20_000;
 const MAX_NESTING: usize = 12;
 /// Decoded pictures held for the PDF, all together.
 const MAX_PICTURE_BYTES: usize = 512 << 20;
+type FittedLayout = (Vec<Vec<(usize, u32, f64)>>, f64, f64);
 
 #[derive(Clone, Debug)]
 pub enum Op {
@@ -423,6 +424,9 @@ impl Layout<'_> {
     }
 
     fn vector_text(&mut self, t: &metafile::Text, ops: &mut Vec<VectorOp>) -> Result<(), String> {
+        if let Some((width, height, fit)) = t.fit {
+            return self.vector_fitted_text(t, width, height, fit, ops);
+        }
         let first = self.fonts.face(&t.family, t.bold, t.italic)?;
         let (ascent, descent) = {
             let f = &self.fonts.faces[first];
@@ -519,6 +523,148 @@ impl Layout<'_> {
                     fill: Some(t.color),
                     even_odd: false,
                     stroke: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn vector_fitted_text(
+        &mut self,
+        t: &metafile::Text,
+        box_width: f64,
+        box_height: f64,
+        fit: u8,
+        ops: &mut Vec<VectorOp>,
+    ) -> Result<(), String> {
+        let first = self.fonts.face(&t.family, t.bold, t.italic)?;
+        let (ascent, descent) = {
+            let f = &self.fonts.faces[first];
+            (f.ascent, f.descent)
+        };
+        let mut glyphs = Vec::with_capacity(t.text.len());
+        for c in &t.text {
+            if *c < ' ' {
+                continue;
+            }
+            let (face, gid) = self.fonts.glyph(&t.family, t.bold, t.italic, *c)?;
+            glyphs.push((face, gid, *c));
+        }
+        if glyphs.is_empty() {
+            return Ok(());
+        }
+        let natural = t.size.clamp(1.0, 400.0);
+
+        let fits = |self_: &mut Self, size: f64| -> Result<FittedLayout, String> {
+            let mut line_glyphs = Vec::new();
+            let mut all: Vec<(usize, u32, f64)> = Vec::with_capacity(glyphs.len());
+            for (face, gid, _) in &glyphs {
+                all.push((*face, *gid, self_.fonts.faces[*face].advance(*gid) * size));
+            }
+            if fit == 2 {
+                let mut start = 0;
+                while start < all.len() {
+                    let mut end = start;
+                    let mut width = 0.0;
+                    while end < all.len() {
+                        let next = width + all[end].2;
+                        if next > box_width && end > start {
+                            break;
+                        }
+                        width = next;
+                        end += 1;
+                    }
+                    if end == start {
+                        end += 1;
+                    }
+                    if end < all.len() {
+                        let chars = &t.text[start..end];
+                        if let Some(relative) = chars.iter().rposition(|c| c.is_whitespace()) {
+                            let stop = start + relative + 1;
+                            if stop > start {
+                                end = stop;
+                            }
+                        }
+                    }
+                    let line_width: f64 = all[start..end].iter().map(|g| g.2).sum();
+                    line_glyphs.push(all[start..end].to_vec());
+                    let _ = line_width;
+                    start = end;
+                    while start < all.len() && t.text[start].is_whitespace() {
+                        start += 1;
+                    }
+                }
+            } else {
+                line_glyphs.push(all);
+            }
+            let max_width = line_glyphs
+                .iter()
+                .map(|line| line.iter().map(|g| g.2).sum())
+                .fold(0.0f64, f64::max);
+            let line_height = ((ascent + descent).max(1.0) * size).max(size);
+            let line_count = line_glyphs.len();
+            Ok((line_glyphs, max_width, line_height * line_count as f64))
+        };
+
+        let mut lo = 1.0f64;
+        let mut hi = natural;
+        for _ in 0..16 {
+            let mid = (lo + hi) / 2.0;
+            let (_, width, height) = fits(&mut *self, mid)?;
+            if width <= box_width && height <= box_height {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let size = lo;
+        let (lines, _, block_height) = fits(&mut *self, size)?;
+        let line_height = ((ascent + descent).max(1.0) * size).max(size);
+        let top = match t.down {
+            0 => t.at.1,
+            1 => t.at.1 + (box_height - block_height) / 2.0,
+            _ => t.at.1 + box_height - block_height,
+        };
+        for (line_index, line) in lines.into_iter().enumerate() {
+            let width: f64 = line.iter().map(|g| g.2).sum();
+            let x = match t.across {
+                1 => t.at.0 + (box_width - width) / 2.0,
+                2 => t.at.0 + box_width - width,
+                _ => t.at.0,
+            };
+            let y = top + ascent * size + line_index as f64 * line_height;
+            let mut run_face = None;
+            let mut run_at = (x, y);
+            let mut run = Vec::new();
+            let mut advance_x = x;
+            for (face, gid, advance) in line {
+                if run_face != Some(face) {
+                    if let Some(face) = run_face.filter(|_| !run.is_empty()) {
+                        ops.push(VectorOp::Text {
+                            x: run_at.0,
+                            y: run_at.1,
+                            angle: t.angle,
+                            face,
+                            size,
+                            color: t.color,
+                            glyphs: std::mem::take(&mut run),
+                        });
+                    }
+                    run_face = Some(face);
+                    run_at = (advance_x, y);
+                }
+                run.push((gid, advance));
+                advance_x += advance;
+            }
+            if let Some(face) = run_face.filter(|_| !run.is_empty()) {
+                ops.push(VectorOp::Text {
+                    x: run_at.0,
+                    y: run_at.1,
+                    angle: t.angle,
+                    face,
+                    size,
+                    color: t.color,
+                    glyphs: run,
                 });
             }
         }

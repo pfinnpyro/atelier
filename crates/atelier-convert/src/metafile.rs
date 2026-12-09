@@ -89,6 +89,8 @@ pub struct Text {
     pub across: u8,
     /// 0 top, 1 baseline, 2 bottom.
     pub down: u8,
+    /// Optional `(width, height, fit)` box. Fit 1 shrinks one line; fit 2 also wraps.
+    pub fit: Option<(f64, f64, u8)>,
 }
 
 #[derive(Debug)]
@@ -744,6 +746,7 @@ impl Gdi {
                 8 => 2,
                 _ => 0,
             },
+            fit: None,
         }));
     }
 
