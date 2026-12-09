@@ -31,6 +31,12 @@ public sealed class PdfCanvas : PdfBlock
 [JsonDerivedType(typeof(PdfCanvasPie), "pie")]
 [JsonDerivedType(typeof(PdfCanvasText), "text")]
 [JsonDerivedType(typeof(PdfCanvasImage), "image")]
+[JsonDerivedType(typeof(PdfCanvasSave), "save")]
+[JsonDerivedType(typeof(PdfCanvasRestore), "restore")]
+[JsonDerivedType(typeof(PdfCanvasTransform), "transform")]
+[JsonDerivedType(typeof(PdfCanvasClip), "clip")]
+[JsonDerivedType(typeof(PdfCanvasDash), "dash")]
+[JsonDerivedType(typeof(PdfCanvasOpacity), "opacity")]
 public abstract class PdfCanvasOperation
 {
     private protected PdfCanvasOperation() { }
@@ -172,4 +178,64 @@ public sealed class PdfCanvasImage : PdfCanvasOperation
     public double Width { get; init; }
     /// <summary>Height.</summary>
     public double Height { get; init; }
+}
+
+/// <summary>Remembers the transform, clip, dash and opacity until the matching <see cref="PdfCanvasRestore"/>.</summary>
+public sealed class PdfCanvasSave : PdfCanvasOperation;
+
+/// <summary>Returns to the state of the matching <see cref="PdfCanvasSave"/>. Unclosed saves are restored at the end.</summary>
+public sealed class PdfCanvasRestore : PdfCanvasOperation;
+
+/// <summary>
+/// Multiplies the current transform by a matrix [a b c d e f], mapping x to a·x + c·y + e and y to b·x + d·y + f,
+/// in the canvas's y-down points. Applies to everything after it until restored.
+/// </summary>
+public sealed class PdfCanvasTransform : PdfCanvasOperation
+{
+    /// <summary>The six matrix values a, b, c, d, e, f.</summary>
+    public required double[] Matrix { get; init; }
+
+    /// <summary>Moves later drawing by dx, dy.</summary>
+    public static PdfCanvasTransform Translate(double dx, double dy) => new() { Matrix = [1, 0, 0, 1, dx, dy] };
+
+    /// <summary>Scales later drawing about the origin.</summary>
+    public static PdfCanvasTransform Scale(double sx, double sy) => new() { Matrix = [sx, 0, 0, sy, 0, 0] };
+
+    /// <summary>Rotates later drawing clockwise on the page, as PDFsharp's <c>RotateAtTransform</c> does, about a point.</summary>
+    public static PdfCanvasTransform Rotate(double degrees, double x = 0, double y = 0)
+    {
+        double r = degrees * Math.PI / 180, cos = Math.Cos(r), sin = Math.Sin(r);
+        return new() { Matrix = [cos, sin, -sin, cos, x - x * cos + y * sin, y - x * sin - y * cos] };
+    }
+}
+
+/// <summary>Limits later drawing to a rectangle, optionally with rounded corners, until restored.</summary>
+public sealed class PdfCanvasClip : PdfCanvasOperation
+{
+    /// <summary>Left edge.</summary>
+    public double X { get; init; }
+    /// <summary>Top edge.</summary>
+    public double Y { get; init; }
+    /// <summary>Width.</summary>
+    public double Width { get; init; }
+    /// <summary>Height.</summary>
+    public double Height { get; init; }
+    /// <summary>Corner radius.</summary>
+    public double Radius { get; init; }
+}
+
+/// <summary>Dash and gap lengths in points for later strokes. Empty draws solid lines.</summary>
+public sealed class PdfCanvasDash : PdfCanvasOperation
+{
+    /// <summary>Alternating dash and gap lengths, at most 16.</summary>
+    public double[] Pattern { get; init; } = [];
+}
+
+/// <summary>Opacity for later fills and strokes, from 0 (invisible) to 1 (opaque).</summary>
+public sealed class PdfCanvasOpacity : PdfCanvasOperation
+{
+    /// <summary>Fill opacity, which also applies to text and images.</summary>
+    public double Fill { get; init; } = 1;
+    /// <summary>Stroke opacity.</summary>
+    public double Stroke { get; init; } = 1;
 }

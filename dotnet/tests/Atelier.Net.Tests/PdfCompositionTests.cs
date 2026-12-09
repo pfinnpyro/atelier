@@ -388,6 +388,60 @@ public class PdfCompositionTests
     }
 
     [Fact]
+    public void CanvasStateClipsRotatesDashesAndBlends()
+    {
+        PdfComposition Make(params PdfCanvasOperation[] ops) => new()
+        {
+            Sections = [new() { Width = 200, Height = 200, Margins = new(0), Blocks = [new PdfCanvas { Width = 200, Height = 180, Operations = ops }] }],
+        };
+        RenderedPage Draw(params PdfCanvasOperation[] ops)
+        {
+            using var doc = PdfDocument.Open(PdfConversion.Compose(Make(ops)).Bytes);
+            return doc.GetPage(0).Render(Pixels);
+        }
+        (byte, byte, byte) At(RenderedPage p, int x, int y)
+        {
+            int i = y * p.Stride + x * 4;
+            return (p.Pixels[i], p.Pixels[i + 1], p.Pixels[i + 2]);
+        }
+
+        // A clip keeps a big fill inside 50..150, and restore lifts it again.
+        var clipped = Draw(
+            new PdfCanvasSave(), new PdfCanvasClip { X = 50, Y = 50, Width = 100, Height = 100 },
+            new PdfCanvasRectangle { Width = 200, Height = 200, Fill = 0xFF0000 }, new PdfCanvasRestore(),
+            new PdfCanvasRectangle { X = 0, Y = 165, Width = 10, Height = 10, Fill = 0x0000FF });
+        Assert.Equal((255, 0, 0), At(clipped, 100, 100));
+        Assert.Equal((255, 255, 255), At(clipped, 20, 20));
+        Assert.Equal((0, 0, 255), At(clipped, 5, 170));
+
+        // Rotating 90 degrees clockwise about (100, 100) turns a bar to the right of it into one below it.
+        var rotated = Draw(
+            PdfCanvasTransform.Rotate(90, 100, 100),
+            new PdfCanvasRectangle { X = 120, Y = 95, Width = 60, Height = 10, Fill = 0x00FF00 });
+        Assert.Equal((0, 255, 0), At(rotated, 100, 150));
+        Assert.Equal((255, 255, 255), At(rotated, 150, 100));
+
+        // Half-transparent blue over white.
+        var blended = Draw(new PdfCanvasOpacity { Fill = 0.5 }, new PdfCanvasRectangle { Width = 200, Height = 200, Fill = 0x0000FF });
+        var (r, g, b) = At(blended, 100, 100);
+        Assert.InRange(r, 120, 135);
+        Assert.InRange(g, 120, 135);
+        Assert.Equal(255, b);
+
+        // A dashed line leaves gaps.
+        var dashed = Draw(
+            new PdfCanvasDash { Pattern = [10, 10] },
+            new PdfCanvasLine { X1 = 0, Y1 = 100, X2 = 200, Y2 = 100, Stroke = 0x000000, StrokeWidth = 4 });
+        var ink = Enumerable.Range(0, dashed.Height).Where(y => Enumerable.Range(0, 200).Any(x => At(dashed, x, y) == (0, 0, 0))).ToList();
+        int mid = ink[ink.Count / 2];
+        var row = Enumerable.Range(0, 200).Select(x => At(dashed, x, mid) == (0, 0, 0)).ToArray();
+        Assert.True(row.Zip(row.Skip(1)).Count(p => p.First && !p.Second) >= 8);
+
+        Assert.Throws<AtelierException>(() => PdfConversion.Compose(Make(new PdfCanvasRestore())));
+        Assert.Throws<AtelierException>(() => PdfConversion.Compose(Make(new PdfCanvasTransform { Matrix = [0, 0, 0, 0, 0, 0] })));
+    }
+
+    [Fact]
     public void ProbesPngAndJpegPixelSizes()
     {
         Assert.Equal(new PdfImageInfo(2, 2), PdfImageInfo.Probe(Image));

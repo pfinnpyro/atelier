@@ -180,6 +180,15 @@ pub enum VectorOp {
         h: f64,
         id: usize,
     },
+    Save,
+    Restore,
+    Transform([f64; 6]),
+    Clip {
+        segs: Vec<Seg>,
+        even_odd: bool,
+    },
+    Dash(Vec<f64>),
+    Alpha(u16, u16),
 }
 
 pub struct Output {
@@ -394,6 +403,15 @@ impl Layout<'_> {
                     // the picture.
                     let _ = self.vector_text(t, &mut ops);
                 }
+                Shape::Save => ops.push(VectorOp::Save),
+                Shape::Restore => ops.push(VectorOp::Restore),
+                Shape::Transform(m) => ops.push(VectorOp::Transform(*m)),
+                Shape::Clip { segs, even_odd } => ops.push(VectorOp::Clip {
+                    segs: segs.clone(),
+                    even_odd: *even_odd,
+                }),
+                Shape::Dash(d) => ops.push(VectorOp::Dash(d.clone())),
+                Shape::Alpha(f, s) => ops.push(VectorOp::Alpha(*f, *s)),
             }
         }
         self.images.push(Graphic::Vector(Vector {
