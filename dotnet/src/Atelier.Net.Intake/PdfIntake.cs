@@ -11,6 +11,30 @@ namespace Atelier.Intake;
 /// <param name="WarningCount">Number of converter warnings. Their text stays out of intake responses.</param>
 public sealed record PdfIntakeConversion(byte[] Bytes, int PageCount, int WarningCount);
 
+/// <summary>A PDF produced from an upload by the worker.</summary>
+/// <param name="Bytes">The new PDF.</param>
+/// <param name="PageCount">Number of pages.</param>
+public sealed record PdfIntakeDocument(byte[] Bytes, int PageCount);
+
+/// <summary>
+/// A one-page PDF, such as a composed review stamp with wrapped text, a box and transparency, drawn into an
+/// upload's page content. Bounds are fractions of the page from its top left.
+/// </summary>
+/// <param name="PageIndex">Zero-based page of the upload.</param>
+/// <param name="X">Left edge as a fraction of the page width.</param>
+/// <param name="Y">Top edge as a fraction of the page height.</param>
+/// <param name="Width">Width as a fraction of the page width.</param>
+/// <param name="Height">Height as a fraction of the page height.</param>
+/// <param name="Tile">The one-page PDF to draw, scaled to the bounds.</param>
+public sealed record PdfIntakeStamp(int PageIndex, double X, double Y, double Width, double Height, ReadOnlyMemory<byte> Tile)
+{
+    /// <summary>Opacity from 0 to 1 applied to the whole tile.</summary>
+    public double Opacity { get; init; } = 1;
+
+    /// <summary>Draw over the page content rather than under it.</summary>
+    public bool Foreground { get; init; } = true;
+}
+
 /// <summary>Inspects and renders uploads in a separate Atelier CLI process.</summary>
 /// <remarks>Use a trusted CLI path. The host controls the worker's OS permissions and memory quota.</remarks>
 public sealed class PdfIntake
@@ -49,7 +73,7 @@ public sealed class PdfIntake
     public async Task<byte[]> RenderAsync(ReadOnlyMemory<byte> pdf, int pageIndex, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(pageIndex);
-        var output = await RunAsync(pdf, "intake", pageIndex, PngLimit, cancellationToken).ConfigureAwait(false);
+        var output = await RunAsync(pdf, "intake", pageIndex.ToString(CultureInfo.InvariantCulture), PngLimit, cancellationToken).ConfigureAwait(false);
         if (!output.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
             throw new InvalidDataException("Invalid intake worker PNG.");
         return output;
@@ -68,7 +92,70 @@ public sealed class PdfIntake
         return new PdfIntakeConversion(result[8..], pages, warnings);
     }
 
-    private async Task<byte[]> RunAsync(ReadOnlyMemory<byte> pdf, string command, int? page, int outputLimit, CancellationToken cancellationToken)
+    /// <summary>
+    /// Draws stamp tiles into the upload's page content and appends <paramref name="append"/>'s pages, such as a
+    /// review manifest, all in the worker. Rotated pages are refused. The result keeps the upload's original bytes
+    /// and adds the changes after them.
+    /// </summary>
+    public async Task<PdfIntakeDocument> StampAsync(ReadOnlyMemory<byte> pdf, IReadOnlyList<PdfIntakeStamp> stamps,
+        ReadOnlyMemory<byte> append = default, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(stamps);
+        if (stamps.Count > 2000)
+            throw new ArgumentOutOfRangeException(nameof(stamps), "Supply at most 2,000 stamps.");
+        using var frame = new MemoryStream();
+        using (var w = new BinaryWriter(frame, Encoding.UTF8, leaveOpen: true))
+        {
+            w.Write((uint)stamps.Count);
+            foreach (var s in stamps)
+            {
+                ArgumentOutOfRangeException.ThrowIfNegative(s.PageIndex);
+                if (s.Tile.IsEmpty)
+                    throw new ArgumentException("Each stamp needs a one-page tile PDF.", nameof(stamps));
+                w.Write((uint)s.PageIndex);
+                w.Write(s.X); w.Write(s.Y); w.Write(s.Width); w.Write(s.Height);
+                w.Write(s.Opacity);
+                w.Write(s.Foreground ? (byte)1 : (byte)0);
+                w.Write((uint)s.Tile.Length);
+                w.Write(s.Tile.Span);
+            }
+            w.Write((uint)append.Length);
+            w.Write(append.Span);
+            w.Write(pdf.Span);
+        }
+        return Document(await RunAsync(frame.ToArray(), "intake-stamp", null, OutputLimit, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Copies zero-based pages of an upload, in the order given, into a new PDF holding only what they use.
+    /// Pass null for every page.
+    /// </summary>
+    public async Task<PdfIntakeDocument> ImportPagesAsync(ReadOnlyMemory<byte> pdf, IReadOnlyList<int>? pages = null,
+        CancellationToken cancellationToken = default)
+    {
+        string list = "all";
+        if (pages is not null)
+        {
+            if (pages.Count is 0 or > 2000 || pages.Any(p => p < 0))
+                throw new ArgumentOutOfRangeException(nameof(pages), "Supply 1 to 2,000 zero-based page indices.");
+            list = string.Join(',', pages.Select(p => p.ToString(CultureInfo.InvariantCulture)));
+        }
+        return Document(await RunAsync(pdf, "intake-import", list, OutputLimit, cancellationToken).ConfigureAwait(false));
+    }
+
+    private const int OutputLimit = 64 * 1024 * 1024 + 4;
+
+    private static PdfIntakeDocument Document(byte[] result)
+    {
+        if (result.Length < 9 || !result.AsSpan(4).StartsWith("%PDF-"u8))
+            throw new InvalidDataException("Invalid intake worker PDF.");
+        int pages = BinaryPrimitives.ReadInt32LittleEndian(result);
+        if (pages is < 1 or > 4000)
+            throw new InvalidDataException("Invalid intake worker page count.");
+        return new PdfIntakeDocument(result[4..], pages);
+    }
+
+    private async Task<byte[]> RunAsync(ReadOnlyMemory<byte> pdf, string command, string? argument, int outputLimit, CancellationToken cancellationToken)
     {
         if (pdf.IsEmpty || pdf.Length > InputLimit)
             throw new ArgumentOutOfRangeException(nameof(pdf), "Intake accepts 1 byte through 32 MiB.");
@@ -80,7 +167,7 @@ public sealed class PdfIntake
             await _slots.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                return await RunWorkerAsync(pdf, command, page, outputLimit, token).ConfigureAwait(false);
+                return await RunWorkerAsync(pdf, command, argument, outputLimit, token).ConfigureAwait(false);
             }
             finally
             {
@@ -93,7 +180,7 @@ public sealed class PdfIntake
         }
     }
 
-    private async Task<byte[]> RunWorkerAsync(ReadOnlyMemory<byte> pdf, string command, int? page, int limit, CancellationToken token)
+    private async Task<byte[]> RunWorkerAsync(ReadOnlyMemory<byte> pdf, string command, string? argument, int limit, CancellationToken token)
     {
         var start = new ProcessStartInfo(_workerPath)
         {
@@ -104,8 +191,8 @@ public sealed class PdfIntake
             RedirectStandardError = true,
         };
         start.ArgumentList.Add(command);
-        if (page is int index)
-            start.ArgumentList.Add(index.ToString(CultureInfo.InvariantCulture));
+        if (argument is not null)
+            start.ArgumentList.Add(argument);
         using var process = StartWorker(start);
         try
         {
@@ -128,6 +215,7 @@ public sealed class PdfIntake
                 {
                     "error: intake refuses encrypted PDFs" => "The intake worker refuses encrypted PDFs.",
                     "error: intake refuses OpenPGP-protected PDFs" => "The intake worker refuses OpenPGP-protected PDFs.",
+                    "error: intake refuses rotated pages" => "The intake worker refuses to stamp rotated pages.",
                     _ => "The intake worker could not process the uploaded PDF.",
                 });
             }

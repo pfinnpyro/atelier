@@ -174,6 +174,49 @@ public class PdfDocumentTests
     }
 
     [Fact]
+    public async Task IntakeWorkerStampsPageContentAppendsAndImportsPages()
+    {
+        var workerPath = Environment.GetEnvironmentVariable("ATELIER_INTAKE_TEST_WORKER");
+        if (string.IsNullOrEmpty(workerPath))
+            return;
+        var intake = new PdfIntake(workerPath);
+        var upload = SamplePdf.TwoPages();
+        var tile = PdfConversion.Compose(new()
+        {
+            Sections = [new() { Width = 200, Height = 60, Margins = new(0), Frames = [new() { Width = 200, Height = 60, Fill = 0xFF0000 }] }],
+        }).Bytes;
+        var manifest = PdfConversion.Compose(new() { Sections = [new() { Blocks = [new PdfParagraph("Review manifest")] }] }).Bytes;
+
+        var stamped = await intake.StampAsync(upload, [new PdfIntakeStamp(0, 0.1, 0.1, 0.5, 0.4, tile)], manifest);
+        Assert.Equal(3, stamped.PageCount);
+        Assert.Equal(upload, stamped.Bytes[..upload.Length]); // the original bytes are kept; changes follow them
+        using var original = PdfDocument.Open(upload);
+        var pageTwoBefore = original.GetPage(1).Render(new() { Dpi = 72, Format = PdfPixelFormat.Rgba8 });
+        using (var doc = PdfDocument.Open(stamped.Bytes))
+        {
+            Assert.Equal(3, doc.PageCount);
+            static bool Red(RenderedPage p) => Enumerable.Range(0, p.Pixels.Length / 4).Any(i =>
+                p.Pixels[i * 4] == 255 && p.Pixels[i * 4 + 1] == 0 && p.Pixels[i * 4 + 2] == 0);
+            Assert.True(Red(doc.GetPage(0).Render(new() { Dpi = 72, Format = PdfPixelFormat.Rgba8 })));
+            Assert.True(pageTwoBefore.Pixels.SequenceEqual(
+                doc.GetPage(1).Render(new() { Dpi = 72, Format = PdfPixelFormat.Rgba8 }).Pixels));
+        }
+        var rotated = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            intake.StampAsync(upload, [new PdfIntakeStamp(1, 0, 0, 1, 1, tile)]));
+        Assert.Contains("rotated", rotated.Message);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            intake.StampAsync(upload, [new PdfIntakeStamp(5, 0, 0, 1, 1, tile)]));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            intake.StampAsync(upload, [new PdfIntakeStamp(0, 0.8, 0, 0.5, 0.5, tile)]));
+
+        var imported = await intake.ImportPagesAsync(upload, [1]);
+        Assert.Equal(1, imported.PageCount);
+        Assert.Equal(1, await intake.InspectAsync(imported.Bytes));
+        Assert.Equal(2, (await intake.ImportPagesAsync(upload)).PageCount);
+        await Assert.ThrowsAsync<InvalidDataException>(() => intake.ImportPagesAsync(upload, [2]));
+    }
+
+    [Fact]
     public async Task IntakeWorkerRejectsEvenEmptyOpeningPasswordAndRendersPlainUploads()
     {
         var workerPath = Environment.GetEnvironmentVariable("ATELIER_INTAKE_TEST_WORKER");

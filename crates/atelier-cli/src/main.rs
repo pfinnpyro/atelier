@@ -3,6 +3,8 @@
 mod png;
 
 use std::io::Write;
+
+mod intake_edit;
 use std::time::Instant;
 
 use atelier_render::{RenderOptions, extract_text, render_page};
@@ -62,6 +64,10 @@ Usage:
   atelier intake [page]                    read a bounded unencrypted PDF from stdin;
                                            print the page count, or render a zero-based page to PNG
   atelier intake-word                      convert bounded Office input from stdin with links omitted
+  atelier intake-stamp                     place stamp tiles on an upload from stdin and
+                                           append pages; see intake_edit.rs for the framing
+  atelier intake-import <pages|all>        copy zero-based pages of an upload from stdin
+                                           into a new file
   atelier keygen <name> -o <base> [--curve p256|p384]
                                            make an OpenPGP key (NIST P-256 unless told
                                            otherwise) for `Name <address>`: writes
@@ -108,6 +114,12 @@ fn run(args: &[String]) -> Result<(), String> {
             .and_then(|()| out.write_all(&(result.warnings.len() as u32).to_le_bytes()))
             .and_then(|()| out.write_all(&result.bytes))
             .map_err(|_| "cannot write intake conversion".into())
+    } else if matches!(args, [command] if command == "intake-stamp") {
+        intake_edit::stamp(read_intake_input()?)
+    } else if let [command, pages] = args
+        && command == "intake-import"
+    {
+        intake_edit::import(pages, read_intake_input()?)
     } else if args.first().is_some_and(|a| a == "intake") {
         intake(&args[1..])
     } else {
