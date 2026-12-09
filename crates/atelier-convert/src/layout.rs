@@ -356,11 +356,15 @@ impl Layout<'_> {
     /// An EMF or WMF picture as a drawing, its text set in the fonts here.
     fn vector(&mut self, data: &[u8]) -> Option<usize> {
         let drawing = metafile::read(data)?;
+        self.drawing(&drawing)
+    }
+
+    fn drawing(&mut self, drawing: &metafile::Drawing) -> Option<usize> {
         if drawing.incomplete {
             self.warn("Parts of an EMF or WMF picture could not be drawn and were left out.");
         }
         let mut ops = Vec::new();
-        for shape in drawing.shapes {
+        for shape in &drawing.shapes {
             match shape {
                 Shape::Path {
                     segs,
@@ -368,13 +372,13 @@ impl Layout<'_> {
                     even_odd,
                     stroke,
                 } => ops.push(VectorOp::Path {
-                    segs,
-                    fill,
-                    even_odd,
-                    stroke,
+                    segs: segs.clone(),
+                    fill: *fill,
+                    even_odd: *even_odd,
+                    stroke: *stroke,
                 }),
                 Shape::Bitmap { at, size, data } => {
-                    if let Some(id) = self.raster(&data) {
+                    if let Some(id) = self.raster(data) {
                         ops.push(VectorOp::Image {
                             x: at.0,
                             y: at.1,
@@ -400,7 +404,7 @@ impl Layout<'_> {
         Some(self.images.len() - 1)
     }
 
-    fn vector_text(&mut self, t: metafile::Text, ops: &mut Vec<VectorOp>) -> Result<(), String> {
+    fn vector_text(&mut self, t: &metafile::Text, ops: &mut Vec<VectorOp>) -> Result<(), String> {
         let first = self.fonts.face(&t.family, t.bold, t.italic)?;
         let (ascent, descent) = {
             let f = &self.fonts.faces[first];
@@ -614,6 +618,24 @@ impl Layout<'_> {
                     let mut s = (**s).clone();
                     s.rise = 1;
                     self.glyphs(mark, &Rc::new(s), Some(*i), &mut items)?;
+                }
+                Inline::Drawing(d) => {
+                    let key = Rc::as_ptr(d) as *const u8;
+                    let id = match self.seen.get(&key) {
+                        Some(hit) => *hit,
+                        None => {
+                            let made = self.drawing(d);
+                            self.seen.insert(key, made);
+                            made
+                        }
+                    }
+                    .unwrap_or(usize::MAX);
+                    if id == usize::MAX && self.doc.strict_layout {
+                        return Err("a canvas could not be drawn".into());
+                    }
+                    let room = (width - p.left - p.right).max(10.0);
+                    let k = (room / d.width.max(0.1)).min(1.0);
+                    items.push(Item::Image(id, d.width * k, d.height * k));
                 }
                 Inline::Image(im) => {
                     let id = self.picture(&im.data).unwrap_or(usize::MAX);

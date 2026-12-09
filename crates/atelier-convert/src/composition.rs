@@ -89,6 +89,16 @@ enum Content {
     List(List),
     Table(FlowTable),
     Signature(Signature),
+    Canvas(Canvas),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Canvas {
+    width: f64,
+    height: f64,
+    alignment: Option<u8>,
+    operations: Vec<crate::canvas::CanvasOp>,
 }
 
 #[derive(Deserialize)]
@@ -532,6 +542,24 @@ impl Builder {
                     ..Default::default()
                 }));
             }
+            Content::Canvas(c) => {
+                if c.width > width + 0.01 {
+                    return Err(format!(
+                        "the canvas is {:.1} pt wide but only {width:.1} pt is available",
+                        c.width
+                    ));
+                }
+                let align = alignment(c.alignment.unwrap_or_default())?;
+                let drawing =
+                    crate::canvas::build(c.width, c.height, c.operations, &self.style.font)?;
+                out.push(Block::Para(Para {
+                    runs: vec![Inline::Drawing(Rc::new(drawing))],
+                    align,
+                    mark: self.style.clone(),
+                    origin: Some(origin.into()),
+                    ..Default::default()
+                }));
+            }
             Content::List(list) => self.list(list, width, out)?,
             Content::Table(table) if depth < 2 => {
                 out.push(Block::Table(self.table(table, width, origin, depth)?))
@@ -762,6 +790,9 @@ impl Builder {
                             }
                         }
                         Content::Image(image) => image.alignment = alignment(inherited)?,
+                        Content::Canvas(c) => {
+                            c.alignment.get_or_insert(inherited);
+                        }
                         Content::Signature(_) | Content::Table(_) => {}
                     }
                 }

@@ -160,6 +160,7 @@ public readonly record struct PdfThickness(double Top, double Left, double Botto
 [JsonDerivedType(typeof(PdfList), "list")]
 [JsonDerivedType(typeof(PdfTable), "table")]
 [JsonDerivedType(typeof(PdfSignatureBlock), "signature")]
+[JsonDerivedType(typeof(PdfCanvas), "canvas")]
 public abstract class PdfBlock
 {
     private protected PdfBlock() { }
