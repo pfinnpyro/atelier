@@ -192,13 +192,24 @@ fn write(mut doc: Doc) -> Result<Pdf, String> {
 
 /// Measures a line using the same font resolution and glyph advances as reports.
 pub fn measure_text(text: &str, family: &str, size: f64) -> Result<(f64, Vec<String>), String> {
-    if !(6.0..=36.0).contains(&size) || text.chars().any(char::is_control) {
-        return Err("measure a single line using a font size between 6 and 36 points".into());
+    measure_text_styled(text, family, size, false, false)
+}
+
+/// Measures a line in the regular, bold, italic or bold-italic face, as layout resolves it.
+pub fn measure_text_styled(
+    text: &str,
+    family: &str,
+    size: f64,
+    bold: bool,
+    italic: bool,
+) -> Result<(f64, Vec<String>), String> {
+    if !(6.0..=48.0).contains(&size) || text.chars().any(char::is_control) {
+        return Err("measure a single line using a font size between 6 and 48 points".into());
     }
     let mut fonts = crate::fonts::Fonts::default();
     let mut width = 0.0;
     for ch in text.chars() {
-        let (face, glyph) = fonts.glyph(family, false, false, ch)?;
+        let (face, glyph) = fonts.glyph(family, bold, italic, ch)?;
         width += fonts.faces[face].advance(glyph) * size;
     }
     Ok((width, fonts.take_warnings()))

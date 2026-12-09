@@ -1247,6 +1247,12 @@ impl Layout<'_> {
                 false,
             ));
         }
+        for (ri, row) in t.rows.iter().enumerate() {
+            let end = (ri + row.keep_with).min(rows.len().saturating_sub(1));
+            for kept in rows.iter_mut().take(end).skip(ri) {
+                kept.2 = true;
+            }
+        }
         for (from, cell, to) in merges {
             let c = &rows[from].1.cells[cell];
             let need = full(&c.strips) + c.pad[0] + c.pad[2];
@@ -1735,7 +1741,7 @@ fn banner<'a>(
 fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String> {
     let mut l = Layout {
         doc,
-        fonts: Fonts::default(),
+        fonts: Fonts::strict(doc.strict_fonts),
         images: Vec::new(),
         seen: HashMap::new(),
         picture_bytes: 0,
@@ -1852,6 +1858,56 @@ fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String
                 y += st.before;
                 paint(&st, &mut ops, s.margin[1], y);
                 y += st.height;
+            }
+        }
+        for f in &s.frames {
+            let shown = match f.pages {
+                FramePages::All => true,
+                FramePages::First => open.first,
+                FramePages::Later => !open.first,
+            };
+            if !shown {
+                continue;
+            }
+            if let Some(color) = f.fill {
+                ops.push(Op::Rect {
+                    x: f.x,
+                    y: f.y,
+                    w: f.w,
+                    h: f.h,
+                    color,
+                });
+            }
+            let strips = l.blocks(&f.blocks, f.w, 0)?;
+            if doc.strict_layout && full(&strips) > f.h + 0.01 {
+                return Err(format!(
+                    "a positioned frame's content needs {:.1} pt but the frame is {:.1} pt tall",
+                    full(&strips),
+                    f.h
+                ));
+            }
+            let mut y = f.y;
+            for st in strips {
+                y += st.before;
+                paint(&st, &mut ops, f.x, y);
+                y += st.height;
+            }
+            if let Some(b) = f.border {
+                let t = b.width;
+                for (x, y, w, h) in [
+                    (f.x, f.y, f.w, t),
+                    (f.x, f.y + f.h - t, f.w, t),
+                    (f.x, f.y, t, f.h),
+                    (f.x + f.w - t, f.y, t, f.h),
+                ] {
+                    ops.push(Op::Rect {
+                        x,
+                        y,
+                        w,
+                        h,
+                        color: b.color,
+                    });
+                }
             }
         }
         ops.extend(open.ops);

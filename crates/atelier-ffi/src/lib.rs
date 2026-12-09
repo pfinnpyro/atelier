@@ -570,6 +570,133 @@ pub unsafe extern "C" fn atelier_measure_text(
     })
 }
 
+/// Measures an unwrapped line like [`atelier_measure_text`], in the face `style` selects:
+/// bit 0 bold, bit 1 italic. Other bits must be clear.
+///
+/// # Safety
+/// Inputs are readable for their lengths; the distinct outputs are null or writable.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn atelier_measure_text_styled(
+    text: *const u8,
+    text_len: usize,
+    font: *const u8,
+    font_len: usize,
+    size: f64,
+    style: u32,
+    advance: *mut f64,
+    warnings: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if text_len > 64 * 1024
+            || font_len > 1024
+            || style > 3
+            || advance.is_null()
+            || warnings.is_null()
+        {
+            return invalid("invalid measurement input sizes, style or output buffers");
+        }
+        // SAFETY: forwarded from the caller.
+        let text = utf8(unsafe { input(text, text_len) }?)?;
+        // SAFETY: forwarded from the caller.
+        let font = utf8(unsafe { input(font, font_len) }?)?;
+        let (width, messages) =
+            atelier_convert::measure_text_styled(text, font, size, style & 1 != 0, style & 2 != 0)
+                .map_err(|e| (AtelierStatus::ConversionFailed, e))?;
+        let json =
+            serde_json::to_vec(&messages).map_err(|e| (AtelierStatus::Internal, e.to_string()))?;
+        // SAFETY: checked above.
+        unsafe {
+            write(advance, width)?;
+            bytes_out(warnings, json)
+        }
+    })
+}
+
+#[derive(serde::Serialize)]
+struct TextLine {
+    text: String,
+    /// Left edge of the line's first glyph box, in unrotated PDF points.
+    x: f64,
+    /// Baseline of the line's first glyph, in unrotated PDF points from the bottom.
+    y: f64,
+    /// Distance from the first glyph's left edge to the last glyph's right edge.
+    width: f64,
+    size: f64,
+    font: String,
+}
+
+#[derive(serde::Serialize)]
+struct PageTextOut {
+    text: String,
+    lines: Vec<TextLine>,
+}
+
+fn text_lines(text: &atelier_render::PageText) -> PageTextOut {
+    let (plain, map) = text.plain_text_range(0, text.glyphs.len());
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut glyphs: Vec<usize> = Vec::new();
+    let mut close = |current: &mut String, glyphs: &mut Vec<usize>| {
+        if let (Some(&first), Some(&last)) = (glyphs.first(), glyphs.last()) {
+            let (f, l) = (&text.glyphs[first], &text.glyphs[last]);
+            let left = f.quad.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            let right = l.quad.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            lines.push(TextLine {
+                text: std::mem::take(current),
+                x: left,
+                y: f.baseline.0.y,
+                width: right - left,
+                size: f.size,
+                font: f.font.clone(),
+            });
+        }
+        current.clear();
+        glyphs.clear();
+    };
+    for (c, glyph) in plain.chars().zip(map) {
+        if c == '\n' && glyph.is_none() {
+            close(&mut current, &mut glyphs);
+            continue;
+        }
+        current.push(c);
+        if let Some(g) = glyph
+            && glyphs.last() != Some(&g)
+        {
+            glyphs.push(g);
+        }
+    }
+    close(&mut current, &mut glyphs);
+    PageTextOut { text: plain, lines }
+}
+
+/// Extracts a page's visible and invisible text as JSON: the plain text and its lines, each
+/// with its first glyph's left edge and baseline, its width, font size and font, in
+/// unrotated PDF points. Lines follow content order.
+///
+/// # Safety
+/// `doc` is null or live and `out` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_page_text(
+    doc: *const AtelierDocument,
+    index: u32,
+    out: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if out.is_null() {
+            return invalid("output buffer is null");
+        }
+        // SAFETY: forwarded from the caller.
+        let doc = unsafe { document(doc) }?;
+        let page = page(doc, index)?;
+        let text = atelier_render::extract_text(doc, page).map_err(engine_error)?;
+        let json = serde_json::to_vec(&text_lines(&text))
+            .map_err(|e| (AtelierStatus::Internal, e.to_string()))?;
+        // SAFETY: checked above.
+        unsafe { bytes_out(out, json) }
+    })
+}
+
 /// Page geometry before and after clipping the crop box to the media box.
 #[repr(C)]
 pub struct AtelierPageGeometry {

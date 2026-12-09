@@ -236,6 +236,8 @@ pub struct Row {
     pub exact: bool,
     pub header: bool,
     pub whole: bool,
+    /// Keep this row on the same page as this many following rows.
+    pub keep_with: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -252,6 +254,29 @@ pub struct Table {
 pub enum Block {
     Para(Para),
     Table(Table),
+}
+
+/// Which pages of a section a frame is drawn on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum FramePages {
+    #[default]
+    All,
+    First,
+    Later,
+}
+
+/// Content placed at a fixed spot on the page, behind the body.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub pages: FramePages,
+    /// Top-left corner and size in points, from the page's top left.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub blocks: Vec<Block>,
+    pub fill: Option<Rgb>,
+    pub border: Option<Border>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -274,6 +299,8 @@ pub struct Section {
     pub title_page: bool,
     pub first_number: Option<usize>,
     /// Default, first page, even pages.
+    /// Positioned frames, drawn after the header and footer and before the body.
+    pub frames: Vec<Frame>,
     pub headers: [Option<Banner>; 3],
     pub footers: [Option<Banner>; 3],
     pub blocks: Vec<Block>,
@@ -292,6 +319,7 @@ impl Default for Section {
             continuous: false,
             title_page: false,
             first_number: None,
+            frames: Vec::new(),
             headers: [None, None, None],
             footers: [None, None, None],
             blocks: Vec::new(),
@@ -302,6 +330,8 @@ impl Default for Section {
 #[derive(Clone, Debug, Default)]
 pub struct Doc {
     pub title: String,
+    /// Fail instead of substituting fonts or dropping characters.
+    pub strict_fonts: bool,
     pub sections: Vec<Section>,
     pub notes: Vec<Vec<Block>>,
     pub even_odd: bool,
