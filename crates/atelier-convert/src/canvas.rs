@@ -94,6 +94,52 @@ pub enum CanvasOp {
         height: f64,
         data: String,
     },
+    /// Remembers the transform, clip, dash and opacity until the matching restore.
+    Save,
+    Restore,
+    /// Multiplies the current transform by [a b c d e f]: x' = a x + c y + e, y' = b x + d y + f.
+    Transform {
+        matrix: Vec<f64>,
+    },
+    /// Limits later drawing to a rectangle with optional rounded corners, until restored.
+    Clip {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        #[serde(default)]
+        radius: f64,
+    },
+    /// Dash and gap lengths for later strokes; empty for solid lines.
+    Dash {
+        pattern: Vec<f64>,
+    },
+    /// Fill and stroke opacity from 0 to 1 for later drawing.
+    Opacity {
+        fill: f64,
+        stroke: f64,
+    },
+}
+
+fn rectangle(x: f64, y: f64, width: f64, height: f64, radius: f64) -> Vec<Seg> {
+    let r = radius.clamp(0.0, width.min(height) / 2.0);
+    let mut segs = Vec::new();
+    if r == 0.0 {
+        segs.extend([
+            Seg::Move((x, y)),
+            Seg::Line((x + width, y)),
+            Seg::Line((x + width, y + height)),
+            Seg::Line((x, y + height)),
+        ]);
+    } else {
+        let (l, t, rt, b) = (x + r, y + r, x + width - r, y + height - r);
+        arc(&mut segs, (rt, t), (r, r), 270.0, 90.0, false);
+        arc(&mut segs, (rt, b), (r, r), 0.0, 90.0, true);
+        arc(&mut segs, (l, b), (r, r), 90.0, 90.0, true);
+        arc(&mut segs, (l, t), (r, r), 180.0, 90.0, true);
+    }
+    segs.push(Seg::Close);
+    segs
 }
 
 #[derive(Deserialize)]
@@ -168,7 +214,7 @@ pub fn build(width: f64, height: f64, ops: Vec<CanvasOp>, font: &str) -> Result<
     if ops.len() > MAX_OPERATIONS {
         return Err(format!("use at most {MAX_OPERATIONS} canvas operations"));
     }
-    let (mut points, mut chars, mut images) = (0usize, 0usize, 0usize);
+    let (mut points, mut chars, mut images, mut depth) = (0usize, 0usize, 0usize, 0usize);
     let mut shapes = Vec::with_capacity(ops.len());
     for (i, op) in ops.into_iter().enumerate() {
         let shape = (|| -> Result<Shape, String> {
@@ -196,24 +242,7 @@ pub fn build(width: f64, height: f64, ops: Vec<CanvasOp>, font: &str) -> Result<
                     if !finite(&[x, y, width, height, radius]) || width < 0.0 || height < 0.0 {
                         return Err("invalid rectangle".into());
                     }
-                    let r = radius.clamp(0.0, width.min(height) / 2.0);
-                    let mut segs = Vec::new();
-                    if r == 0.0 {
-                        segs.extend([
-                            Seg::Move((x, y)),
-                            Seg::Line((x + width, y)),
-                            Seg::Line((x + width, y + height)),
-                            Seg::Line((x, y + height)),
-                        ]);
-                    } else {
-                        let (l, t, rt, b) = (x + r, y + r, x + width - r, y + height - r);
-                        arc(&mut segs, (rt, t), (r, r), 270.0, 90.0, false);
-                        arc(&mut segs, (rt, b), (r, r), 0.0, 90.0, true);
-                        arc(&mut segs, (l, b), (r, r), 90.0, 90.0, true);
-                        arc(&mut segs, (l, t), (r, r), 180.0, 90.0, true);
-                    }
-                    segs.push(Seg::Close);
-                    path(segs, &paint)?
+                    path(rectangle(x, y, width, height, radius), &paint)?
                 }
                 CanvasOp::Polygon {
                     points: p,
@@ -337,11 +366,72 @@ pub fn build(width: f64, height: f64, ops: Vec<CanvasOp>, font: &str) -> Result<
                         data,
                     }
                 }
+                CanvasOp::Save => {
+                    depth += 1;
+                    if depth > 64 {
+                        return Err("save nests more than 64 deep".into());
+                    }
+                    Shape::Save
+                }
+                CanvasOp::Restore => {
+                    depth = depth
+                        .checked_sub(1)
+                        .ok_or_else(|| "restore without a matching save".to_string())?;
+                    Shape::Restore
+                }
+                CanvasOp::Transform { matrix } => {
+                    let m: [f64; 6] = matrix
+                        .try_into()
+                        .map_err(|_| "a transform needs six numbers".to_string())?;
+                    let det = m[0] * m[3] - m[1] * m[2];
+                    if !finite(&m) || det.abs() < 1e-9 {
+                        return Err("a transform needs finite numbers and must not flatten".into());
+                    }
+                    Shape::Transform(m)
+                }
+                CanvasOp::Clip {
+                    x,
+                    y,
+                    width,
+                    height,
+                    radius,
+                } => {
+                    if !finite(&[x, y, width, height, radius]) || width < 0.0 || height < 0.0 {
+                        return Err("invalid clip rectangle".into());
+                    }
+                    Shape::Clip {
+                        segs: rectangle(x, y, width, height, radius),
+                        even_odd: false,
+                    }
+                }
+                CanvasOp::Dash { pattern } => {
+                    if pattern.len() > 16
+                        || pattern
+                            .iter()
+                            .any(|v| !(v.is_finite() && *v >= 0.0 && *v <= 1000.0))
+                        || (!pattern.is_empty() && pattern.iter().all(|v| *v == 0.0))
+                    {
+                        return Err(
+                            "a dash needs up to 16 lengths of 0 to 1000 points, not all 0".into(),
+                        );
+                    }
+                    Shape::Dash(pattern)
+                }
+                CanvasOp::Opacity { fill, stroke } => {
+                    if !((0.0..=1.0).contains(&fill) && (0.0..=1.0).contains(&stroke)) {
+                        return Err("opacity runs from 0 to 1".into());
+                    }
+                    Shape::Alpha(
+                        (fill * 1000.0).round() as u16,
+                        (stroke * 1000.0).round() as u16,
+                    )
+                }
             })
         })()
         .map_err(|e| format!("canvas operation {}: {e}", i + 1))?;
         shapes.push(shape);
     }
+    shapes.extend((0..depth).map(|_| Shape::Restore));
     Ok(Drawing {
         width,
         height,
