@@ -10,3 +10,8 @@ __pycache__/
 
 # Local converter test documents; never committed.
 /testing-files/
+
+# Local build outputs.
+/out/
+**/bin/
+**/obj/

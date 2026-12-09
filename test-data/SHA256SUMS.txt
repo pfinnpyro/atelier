@@ -1,0 +1,5 @@
+3662ff519e485810520552bf301d8c3b2b917fd2f83303f4965d7abed367e113  test-data/web-pdfs/mozilla-tracemonkey.pdf
+f6edcd8a1b4f7cb85486d0c6777f9174eadbc4d1d0d9e5aeba7132f30b34bc3e  test-data/web-pdfs/pdf-test.pdf
+3df79d34abbca99308e79cb94461c1893582604d68329a41fd4bec1885e6adb4  test-data/web-pdfs/w3c-dummy.pdf
+d7497d6fac69a84de445a137a1ce1e2b63f22bd47cb81f3c7a54357fd731176f  test-data/pdfsharp-migradoc/migradoc-compatibility-a4-landscape.pdf
+d6f86e5a3f8ed9e7d155e70c3db1a7dd2a0f672836e3912334ed4cef1e162cf5  test-data/pdfsharp-migradoc/migradoc-compatibility-letter.pdf
