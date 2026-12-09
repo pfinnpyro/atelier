@@ -232,6 +232,66 @@ public class PdfCompositionTests
     }
 
     [Fact]
+    public void DrawsDashedRulesAndDiagonalCrossOuts()
+    {
+        var composed = PdfConversion.Compose(new()
+        {
+            Sections =
+            [
+                new()
+                {
+                    Width = 200, Height = 200, Margins = new(20),
+                    Blocks =
+                    [
+                        new PdfParagraph
+                        {
+                            Runs = [new("Rule")],
+                            Format = new() { BottomBorder = new(4, 0xFF0000, PdfBorderStyle.Dashed) },
+                        },
+                        new PdfTable
+                        {
+                            ColumnCount = 1,
+                            Rows =
+                            [
+                                new([new() { Borders = new() { DiagonalDown = new(4, 0x0000FF) } }])
+                                    { Height = 100, HeightRule = PdfRowHeightRule.Exactly },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        });
+        using var doc = PdfDocument.Open(composed.Bytes);
+        var page = doc.GetPage(0).Render(Pixels);
+        int rule = Enumerable.Range(0, page.Height).First(y => Row(page, y).Any(p => p == (255, 0, 0)));
+        var red = Row(page, rule + 1).Select(p => p == (255, 0, 0)).ToArray();
+        int runs = red.Zip(red.Skip(1)).Count(pair => pair.First && !pair.Second);
+        Assert.True(runs >= 5, $"expected separate dashes, found {runs}"); // 160 pt at 12 pt per dash
+        int middle = Enumerable.Range(0, page.Height).Last(y => Row(page, y).Any(p => p == (0, 0, 255)));
+        var top = Enumerable.Range(0, page.Height).First(y => Row(page, y).Any(p => p == (0, 0, 255)));
+        var left = Row(page, top + 2).ToList().FindIndex(p => p == (0, 0, 255));
+        var right = Row(page, middle - 2).ToList().FindIndex(p => p == (0, 0, 255));
+        Assert.True(right - left > 120, "the diagonal runs from the cell's top left to its bottom right");
+    }
+
+    private static IEnumerable<(byte, byte, byte)> Row(RenderedPage page, int y) =>
+        Enumerable.Range(0, page.Width).Select(x =>
+        {
+            int i = y * page.Stride + x * 4;
+            return (page.Pixels[i], page.Pixels[i + 1], page.Pixels[i + 2]);
+        });
+
+    [Fact]
+    public void ProbesPngAndJpegPixelSizes()
+    {
+        Assert.Equal(new PdfImageInfo(2, 2), PdfImageInfo.Probe(Image));
+        byte[] jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC2, 0x00, 0x0B, 0x08, 0x01, 0x2C, 0x02, 0x58, 0x01, 0x01, 0x11, 0x00];
+        Assert.Equal(new PdfImageInfo(600, 300), PdfImageInfo.Probe(jpeg));
+        Assert.False(PdfImageInfo.TryProbe("GIF89a"u8, out _));
+        Assert.False(PdfImageInfo.TryProbe(jpeg.AsSpan(0, 10), out _));
+    }
+
+    [Fact]
     public void ComposingTheSameInputTwiceGivesIdenticalBytes()
     {
         PdfComposition Make() => new()

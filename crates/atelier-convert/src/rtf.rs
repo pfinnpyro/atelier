@@ -215,6 +215,7 @@ fn table(level: &mut Level) -> Option<Block> {
             ];
             let pad = [0.0, def.gap, 0.0, def.gap];
             row.cells.push(Cell {
+                diagonals: [None, None],
                 blocks,
                 span: to - from,
                 merge: c.merge,
@@ -829,6 +830,7 @@ impl Reader<'_> {
                 self.row.side = None;
                 st.side = None;
                 let b = Some(Border {
+                    style: BorderStyle::Solid,
                     width: 0.5,
                     color: [0; 3],
                     space: 1.0,
@@ -858,6 +860,7 @@ impl Reader<'_> {
             "brdrs" | "brdrth" | "brdrdb" | "brdrdot" | "brdrdash" | "brdrhair" => {
                 if let Some(b) = self.border() {
                     *b = Some(Border {
+                        style: BorderStyle::Solid,
                         width: if w == "brdrth" { 1.0 } else { 0.5 },
                         color: [0; 3],
                         space: 0.0,

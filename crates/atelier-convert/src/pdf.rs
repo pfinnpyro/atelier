@@ -411,6 +411,22 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
                     s.push_str(&paint(*color, "rg"));
                     let _ = writeln!(s, "{x:.3} {:.3} {w:.3} {h:.3} re f", flip(y + h));
                 }
+                Op::Line {
+                    x,
+                    y,
+                    x2,
+                    y2,
+                    width,
+                    color,
+                } => {
+                    s.push_str(&paint(*color, "RG"));
+                    let _ = writeln!(
+                        s,
+                        "{width:.3} w 0 J {x:.3} {:.3} m {x2:.3} {:.3} l S",
+                        flip(*y),
+                        flip(*y2)
+                    );
+                }
                 Op::Image { x, y, w, h, id, .. } => {
                     let _ = writeln!(
                         s,

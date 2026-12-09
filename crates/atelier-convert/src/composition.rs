@@ -243,6 +243,8 @@ struct CellBorders {
     left: Option<CellBorder>,
     bottom: Option<CellBorder>,
     right: Option<CellBorder>,
+    diagonal_down: Option<CellBorder>,
+    diagonal_up: Option<CellBorder>,
 }
 
 #[derive(Deserialize)]
@@ -250,6 +252,18 @@ struct CellBorders {
 struct CellBorder {
     width: f64,
     color: u32,
+    /// 0 = solid, 1 = dashed, 2 = dotted.
+    #[serde(default)]
+    style: u8,
+}
+
+fn border_style(value: u8) -> Result<BorderStyle, String> {
+    match value {
+        0 => Ok(BorderStyle::Solid),
+        1 => Ok(BorderStyle::Dashed),
+        2 => Ok(BorderStyle::Dotted),
+        _ => Err("invalid border style".into()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -387,6 +401,7 @@ impl Builder {
                         return Err("invalid paragraph border width".to_string());
                     }
                     Ok(Border {
+                        style: border_style(b.style)?,
                         width: b.width,
                         color: color(b.color)?,
                         space: f.border_spacing,
@@ -696,11 +711,13 @@ impl Builder {
                 if inner < 4.0 || !pad.iter().all(|&n| within(n, 0.0, 1584.0)) {
                     return Err(format!("{path}: cell padding leaves too little room"));
                 }
-                let borders: [Result<Option<Border>, String>; 4] = [
+                let borders: [Result<Option<Border>, String>; 6] = [
                     cell.borders.top,
                     cell.borders.left,
                     cell.borders.bottom,
                     cell.borders.right,
+                    cell.borders.diagonal_down,
+                    cell.borders.diagonal_up,
                 ]
                 .map(|edge| {
                     edge.map(|edge| {
@@ -708,6 +725,7 @@ impl Builder {
                             return Err("invalid cell border width".into());
                         }
                         Ok(Border {
+                            style: border_style(edge.style)?,
                             width: edge.width,
                             color: color(edge.color)?,
                             space: 0.0,
@@ -715,7 +733,7 @@ impl Builder {
                     })
                     .transpose()
                 });
-                let [top, left, bottom, right] = borders;
+                let [top, left, bottom, right, down, up] = borders;
                 let inherited = cell.alignment.unwrap_or(alignments[column]);
                 alignment(inherited)?;
                 for block in &mut cell.blocks {
@@ -733,6 +751,7 @@ impl Builder {
                     }
                 }
                 cells.push(Cell {
+                    diagonals: [down?, up?],
                     blocks: self.blocks(cell.blocks, inner, depth + 1, &path)?,
                     span,
                     merge,
@@ -958,6 +977,7 @@ pub fn compose_pdf(composition: Composition) -> Result<ComposedPdf, String> {
                         return Err(format!("{place}: invalid border width"));
                     }
                     Ok(Border {
+                        style: border_style(b.style)?,
                         width: b.width,
                         color: color(b.color)?,
                         space: 0.0,

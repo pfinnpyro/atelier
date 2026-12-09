@@ -519,12 +519,30 @@ public sealed class PdfCellBorders
 
     /// <summary>Right border.</summary>
     public PdfCellBorder? Right { get; init; }
+
+    /// <summary>Line from the top left to the bottom right corner, such as a cross-out.</summary>
+    public PdfCellBorder? DiagonalDown { get; init; }
+
+    /// <summary>Line from the bottom left to the top right corner.</summary>
+    public PdfCellBorder? DiagonalUp { get; init; }
 }
 
-/// <summary>A solid border edge.</summary>
+/// <summary>How a border line is drawn.</summary>
+public enum PdfBorderStyle
+{
+    /// <summary>A continuous line.</summary>
+    Solid,
+    /// <summary>Dashes three times the line width long.</summary>
+    Dashed,
+    /// <summary>Square dots one line width long.</summary>
+    Dotted,
+}
+
+/// <summary>A border edge or rule.</summary>
 /// <param name="Width">Line width in points.</param>
 /// <param name="Color">Color as 0xRRGGBB.</param>
-public sealed record PdfCellBorder(double Width, uint Color = 0);
+/// <param name="Style">Solid, dashed or dotted. Diagonals are always solid.</param>
+public sealed record PdfCellBorder(double Width, uint Color = 0, PdfBorderStyle Style = PdfBorderStyle.Solid);
 
 /// <summary>A printable signature block with an optional unsigned AcroForm signature field.</summary>
 public sealed class PdfSignatureBlock : PdfBlock

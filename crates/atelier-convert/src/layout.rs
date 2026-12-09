@@ -36,6 +36,15 @@ pub enum Op {
         h: f64,
         color: Rgb,
     },
+    /// A stroked straight line from (x, y) to (x2, y2).
+    Line {
+        x: f64,
+        y: f64,
+        x2: f64,
+        y2: f64,
+        width: f64,
+        color: Rgb,
+    },
     Image {
         x: f64,
         y: f64,
@@ -71,6 +80,12 @@ impl Op {
                 *x += dx;
                 *y += dy;
             }
+            Op::Line { x, y, x2, y2, .. } => {
+                *x += dx;
+                *y += dy;
+                *x2 += dx;
+                *y2 += dy;
+            }
             Op::Image { x, y, page, .. } => {
                 if !page.0 {
                     *x += dx;
@@ -102,6 +117,7 @@ struct CellStrip {
     strips: Vec<Strip>,
     pad: [f64; 4],
     borders: Borders,
+    diagonals: [Option<Border>; 2],
     shade: Option<Rgb>,
     valign: VAlign,
     /// The height of the rows a merged cell covers, with this one.
@@ -227,18 +243,53 @@ fn unshaped(c: char) -> bool {
 }
 
 fn border_ops(b: &Borders, x: f64, y: f64, w: f64, h: f64, ops: &mut Vec<Op>) {
-    let mut line = |x, y, w, h, color| ops.push(Op::Rect { x, y, w, h, color });
+    // Solid edges are one rectangle; dashed and dotted edges are a row of them.
+    let mut line = |b: Border, x: f64, y: f64, w: f64, h: f64| {
+        let (dash, gap) = match b.style {
+            BorderStyle::Solid => {
+                ops.push(Op::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    color: b.color,
+                });
+                return;
+            }
+            BorderStyle::Dashed => (3.0 * b.width.max(1.0), 2.0 * b.width.max(1.0)),
+            BorderStyle::Dotted => (b.width, b.width.max(0.5)),
+        };
+        let horizontal = w >= h;
+        let length = if horizontal { w } else { h };
+        let mut at = 0.0;
+        while at < length - 0.001 {
+            let run = dash.min(length - at);
+            let (rx, ry, rw, rh) = if horizontal {
+                (x + at, y, run, h)
+            } else {
+                (x, y + at, w, run)
+            };
+            ops.push(Op::Rect {
+                x: rx,
+                y: ry,
+                w: rw,
+                h: rh,
+                color: b.color,
+            });
+            at += dash + gap;
+        }
+    };
     if let Some(t) = b[0] {
-        line(x, y - t.width / 2.0, w, t.width, t.color);
+        line(t, x, y - t.width / 2.0, w, t.width);
     }
     if let Some(l) = b[1] {
-        line(x - l.width / 2.0, y, l.width, h, l.color);
+        line(l, x - l.width / 2.0, y, l.width, h);
     }
     if let Some(m) = b[2] {
-        line(x, y + h - m.width / 2.0, w, m.width, m.color);
+        line(m, x, y + h - m.width / 2.0, w, m.width);
     }
     if let Some(r) = b[3] {
-        line(x + w - r.width / 2.0, y, r.width, h, r.color);
+        line(r, x + w - r.width / 2.0, y, r.width, h);
     }
 }
 
@@ -1217,6 +1268,7 @@ impl Layout<'_> {
                     strips,
                     pad: c.pad,
                     borders: c.borders,
+                    diagonals: c.diagonals,
                     shade: c.shade,
                     valign: c.valign,
                     tall: 0.0,
@@ -1355,6 +1407,26 @@ fn paint(s: &Strip, out: &mut Vec<Op>, x: f64, y: f64) {
             b[0] = None;
         }
         border_ops(&b, x + c.x, y, c.w, s.height, out);
+        if c.merge != Merge::Continue {
+            let h = if c.merge == Merge::Start {
+                c.tall
+            } else {
+                s.height
+            };
+            let (l, r) = (x + c.x, x + c.x + c.w);
+            for (d, (y1, y2)) in c.diagonals.iter().zip([(y, y + h), (y + h, y)]) {
+                if let Some(d) = d {
+                    out.push(Op::Line {
+                        x: l,
+                        y: y1,
+                        x2: r,
+                        y2,
+                        width: d.width,
+                        color: d.color,
+                    });
+                }
+            }
+        }
     }
 }
 

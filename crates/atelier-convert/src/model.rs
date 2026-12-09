@@ -60,8 +60,17 @@ pub enum Leading {
     AtLeast(f64),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum BorderStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Border {
+    pub style: BorderStyle,
     pub width: f64,
     pub color: Rgb,
     pub space: f64,
@@ -225,6 +234,8 @@ pub struct Cell {
     /// Top, left, bottom, right.
     pub pad: [f64; 4],
     pub valign: VAlign,
+    /// Lines from top left to bottom right, and from bottom left to top right.
+    pub diagonals: [Option<Border>; 2],
 }
 
 #[derive(Clone, Debug, Default)]
