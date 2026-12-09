@@ -179,6 +179,9 @@ public sealed class PdfParagraph : PdfBlock
 
     /// <summary>Indentation and spacing for the paragraph.</summary>
     public PdfParagraphFormat Format { get; init; } = new();
+
+    /// <summary>A name that <see cref="PdfTextRun.PageReference"/> runs can point at, such as a heading's bookmark.</summary>
+    public string? Anchor { get; init; }
 }
 
 /// <summary>Text that shares a font and visual style.</summary>
@@ -223,6 +226,12 @@ public sealed record PdfTextRun(string Text)
 
     /// <summary>A run showing the total number of pages.</summary>
     public static PdfTextRun PageCount() => new("") { Field = PdfField.PageCount };
+
+    /// <summary>The anchor a <see cref="PdfField.PageReference"/> field points at.</summary>
+    public string? Reference { get; init; }
+
+    /// <summary>A run showing the page number of the paragraph with this <see cref="PdfParagraph.Anchor"/>.</summary>
+    public static PdfTextRun PageReference(string anchor) => new("") { Field = PdfField.PageReference, Reference = anchor };
 }
 
 /// <summary>Fields that are resolved when pages are laid out.</summary>
@@ -232,6 +241,8 @@ public enum PdfField
     Page,
     /// <summary>The total page count.</summary>
     PageCount,
+    /// <summary>The page of the paragraph named by <see cref="PdfTextRun.Reference"/>. An unknown name is an error.</summary>
+    PageReference,
 }
 
 /// <summary>How <see cref="PdfParagraphFormat.LineSpacing"/> is read.</summary>

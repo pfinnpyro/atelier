@@ -95,6 +95,7 @@ enum Content {
 #[serde(rename_all = "camelCase")]
 struct Paragraph {
     runs: Vec<Run>,
+    anchor: Option<String>,
     format: ParagraphFormat,
 }
 
@@ -103,8 +104,10 @@ struct Paragraph {
 struct Run {
     #[serde(default)]
     text: String,
-    /// 0 = current page number, 1 = total page count. Replaces the text.
+    /// 0 = current page number, 1 = total page count, 2 = page of the anchor
+    /// named by `reference`. Replaces the text.
     field: Option<u8>,
+    reference: Option<String>,
     #[serde(default)]
     strikethrough: bool,
     #[serde(default)]
@@ -419,6 +422,12 @@ impl Builder {
             before: f.space_before,
             after: f.space_after,
             leading,
+            anchor: match paragraph.anchor {
+                Some(a) if a.trim().is_empty() || a.len() > 256 => {
+                    return Err("an anchor name must have 1 to 256 characters".into());
+                }
+                a => a.map(Rc::from),
+            },
             keep_next: f.keep_with_next,
             keep_lines: f.keep_lines_together,
             page_break: f.page_break_before,
@@ -461,6 +470,12 @@ impl Builder {
             match run.field {
                 Some(0) => para.runs.push(Inline::Field(Field::Page, style)),
                 Some(1) => para.runs.push(Inline::Field(Field::Pages, style)),
+                Some(2) => match run.reference {
+                    Some(name) if !name.trim().is_empty() && name.len() <= 256 => {
+                        para.runs.push(Inline::PageRef(Rc::from(name), style));
+                    }
+                    _ => return Err("a page reference needs an anchor name".into()),
+                },
                 Some(_) => return Err("invalid text run field".into()),
                 None => {
                     let text = run.text.replace("\r\n", "\n").replace('\r', "\n");

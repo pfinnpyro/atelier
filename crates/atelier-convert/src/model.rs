@@ -132,6 +132,8 @@ pub enum Inline {
     Break(Break),
     Image(Image),
     Field(Field, Rc<Char>),
+    /// The number of the page a named anchor lands on.
+    PageRef(Rc<str>, Rc<Char>),
     /// A footnote: its mark, and its index in [`Doc::notes`].
     Note(String, usize, Rc<Char>),
 }
@@ -175,6 +177,8 @@ pub struct Para {
     pub signature: Option<SignatureArea>,
     pub origin: Option<String>,
     pub runs: Vec<Inline>,
+    /// A name page references can point at: the page of the paragraph's first line.
+    pub anchor: Option<Rc<str>>,
     /// The paragraph mark, which gives an empty paragraph its height.
     pub mark: Rc<Char>,
 }
@@ -182,6 +186,7 @@ pub struct Para {
 impl Default for Para {
     fn default() -> Self {
         Para {
+            anchor: None,
             align: Align::Left,
             left: 0.0,
             right: 0.0,
@@ -559,6 +564,7 @@ impl Sanitizer<'_> {
                 Inline::Text(_, c)
                 | Inline::Tab(c)
                 | Inline::Field(_, c)
+                | Inline::PageRef(_, c)
                 | Inline::Note(_, _, c) => self.char(c),
                 Inline::Image(im) => {
                     im.width = bound(im.width, 0.0, MAX_LENGTH * 4.0, 72.0);
