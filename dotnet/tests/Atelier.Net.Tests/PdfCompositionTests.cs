@@ -282,6 +282,42 @@ public class PdfCompositionTests
         });
 
     [Fact]
+    public void TableOfContentsShowsTheAnchoredPages()
+    {
+        PdfParagraph Entry(string title, string anchor) => new()
+        {
+            Runs = [new(title + "	"), PdfTextRun.PageReference(anchor)],
+            Format = new() { TabStops = [new(400, PdfTabAlignment.Right, PdfTabLeader.Dots)] },
+        };
+        PdfParagraph Heading(string title, string anchor) => new()
+        {
+            Anchor = anchor, Runs = [new(title)], Format = new() { PageBreakBefore = true },
+        };
+        PdfComposition Make(string target) => new()
+        {
+            Sections =
+            [
+                new()
+                {
+                    Blocks =
+                    [
+                        Entry("Purpose", "purpose"), Entry("Scope", target),
+                        Heading("Purpose", "purpose"), new PdfParagraph("Body"),
+                        Heading("Scope", "scope"),
+                    ],
+                },
+            ],
+        };
+        using var doc = PdfDocument.Open(PdfConversion.Compose(Make("scope")).Bytes);
+        Assert.Equal(3, doc.PageCount);
+        var toc = doc.GetPage(0).ExtractText().Lines;
+        Assert.EndsWith("2", Assert.Single(toc, l => l.Text.StartsWith("Purpose")).Text);
+        Assert.EndsWith("3", Assert.Single(toc, l => l.Text.StartsWith("Scope")).Text);
+        var error = Assert.Throws<AtelierException>(() => PdfConversion.Compose(Make("missing")));
+        Assert.Contains("missing", error.Message);
+    }
+
+    [Fact]
     public void ProbesPngAndJpegPixelSizes()
     {
         Assert.Equal(new PdfImageInfo(2, 2), PdfImageInfo.Probe(Image));

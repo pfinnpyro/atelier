@@ -106,6 +106,8 @@ struct Strip {
     ops: Vec<Op>,
     keep: bool,
     notes: Vec<usize>,
+    /// Anchors placed with this strip.
+    anchors: Vec<Rc<str>>,
     break_before: Option<Break>,
     row: Option<Box<RowStrip>>,
 }
@@ -219,6 +221,12 @@ struct Layout<'a> {
     page: usize,
     total: usize,
     used_total: bool,
+    /// Anchor pages from the previous pass, and those found in this one.
+    known: HashMap<Rc<str>, usize>,
+    found: HashMap<Rc<str>, usize>,
+    used_refs: bool,
+    /// A referenced anchor the previous pass did not place.
+    unresolved: Option<Rc<str>>,
 }
 
 fn height(strips: &[Strip]) -> f64 {
@@ -591,6 +599,17 @@ impl Layout<'_> {
                     };
                     self.glyphs(&n.to_string(), s, None, &mut items)?;
                 }
+                Inline::PageRef(name, s) => {
+                    self.used_refs = true;
+                    let n = match self.known.get(name) {
+                        Some(n) => n.to_string(),
+                        None => {
+                            self.unresolved.get_or_insert_with(|| name.clone());
+                            "?".to_string()
+                        }
+                    };
+                    self.glyphs(&n, s, None, &mut items)?;
+                }
                 Inline::Note(mark, i, s) => {
                     let mut s = (**s).clone();
                     s.rise = 1;
@@ -680,6 +699,9 @@ impl Layout<'_> {
             }];
         }
         let n = strips.len();
+        if let Some(anchor) = &p.anchor {
+            strips[0].anchors.push(anchor.clone());
+        }
         if p.page_break {
             strips[0].break_before = Some(Break::Page);
         }
@@ -1781,6 +1803,9 @@ impl Pager<'_, '_> {
             self.y += before;
             let x = self.x();
             paint(&s, &mut self.now.ops, x, self.y);
+            for a in &s.anchors {
+                self.l.found.entry(a.clone()).or_insert(self.now.number);
+            }
             self.y += s.height;
             self.now.notes.extend(notes);
             self.now.notes_height += notes_h;
@@ -1810,7 +1835,11 @@ fn banner<'a>(
     }
 }
 
-fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String> {
+fn run<'a>(
+    doc: &'a Doc,
+    total: usize,
+    known: HashMap<Rc<str>, usize>,
+) -> Result<(Vec<Page>, Layout<'a>), String> {
     let mut l = Layout {
         doc,
         fonts: Fonts::strict(doc.strict_fonts),
@@ -1822,6 +1851,10 @@ fn run<'a>(doc: &'a Doc, total: usize) -> Result<(Vec<Page>, Layout<'a>), String
         page: 1,
         total,
         used_total: false,
+        known,
+        found: HashMap::new(),
+        used_refs: false,
+        unresolved: None,
     };
     let start = doc
         .sections
@@ -2013,9 +2046,22 @@ pub fn lay_out(doc: &Doc) -> Result<Output, String> {
     if doc.sections.is_empty() {
         return Err("the document has nothing in it".into());
     }
-    let (mut pages, mut l) = run(doc, 1)?;
-    if l.used_total && pages.len() > 1 {
-        (pages, l) = run(doc, pages.len())?;
+    let (mut pages, mut l) = run(doc, 1, HashMap::new())?;
+    // Page counts and page references can only be known after a pass; repeat
+    // until a pass agrees with the one before it.
+    for _ in 0..3 {
+        let total_settled = !l.used_total || pages.len() == l.total;
+        let refs_settled = !l.used_refs || l.found == l.known;
+        if total_settled && refs_settled {
+            break;
+        }
+        let found = std::mem::take(&mut l.found);
+        (pages, l) = run(doc, pages.len(), found)?;
+    }
+    if doc.strict_layout
+        && let Some(missing) = &l.unresolved
+    {
+        return Err(format!("no paragraph has the anchor {missing}"));
     }
     let mut warnings = doc.warnings.clone();
     warnings.append(&mut l.warnings);
