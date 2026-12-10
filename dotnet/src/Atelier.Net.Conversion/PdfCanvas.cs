@@ -163,6 +163,23 @@ public sealed class PdfCanvasText : PdfCanvasOperation
     public PdfAlignment Align { get; init; }
     /// <summary>Which part of the text sits on the anchor's y.</summary>
     public PdfCanvasBaseline Baseline { get; init; }
+    /// <summary>Optional box width starting at <see cref="X"/>. Used only when <see cref="Fit"/> is not None.</summary>
+    public double? BoxWidth { get; init; }
+    /// <summary>Optional box height starting at <see cref="Y"/>. Used only when <see cref="Fit"/> is not None.</summary>
+    public double? BoxHeight { get; init; }
+    /// <summary>How the text is adjusted to the optional box.</summary>
+    public PdfCanvasTextFit Fit { get; init; } = PdfCanvasTextFit.None;
+}
+
+/// <summary>How canvas text is fitted into <see cref="PdfCanvasText.BoxWidth"/> and <see cref="PdfCanvasText.BoxHeight"/>.</summary>
+public enum PdfCanvasTextFit
+{
+    /// <summary>Do not fit: the box fields are ignored.</summary>
+    None,
+    /// <summary>Reduce the font size as needed to keep one line inside the box.</summary>
+    Shrink,
+    /// <summary>Wrap at word boundaries, then reduce the font size if the wrapped block exceeds the box.</summary>
+    ShrinkAndWrap,
 }
 
 /// <summary>A PNG or JPEG stretched to a box.</summary>

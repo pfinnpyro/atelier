@@ -66,6 +66,48 @@ public class WordExportTests
     }
 
     [Fact]
+    public void ExportsCanvasBlocksAsInlineWordImages()
+    {
+        var composition = new PdfComposition
+        {
+            Sections =
+            [
+                new()
+                {
+                    Width = 300,
+                    Height = 200,
+                    Margins = new(20),
+                    Blocks =
+                    [
+                        new PdfCanvas
+                        {
+                            Width = 120,
+                            Height = 80,
+                            Alignment = PdfAlignment.Center,
+                            Operations =
+                            [
+                                new PdfCanvasRectangle { Width = 120, Height = 80, Fill = 0xFFEECC },
+                                new PdfCanvasText
+                                {
+                                    X = 60,
+                                    Y = 40,
+                                    Text = "Canvas",
+                                    Align = PdfAlignment.Center,
+                                    Baseline = PdfCanvasBaseline.Baseline,
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+        using var package = new ZipArchive(new MemoryStream(WordExport.ToDocx(composition).Bytes));
+        var xml = Read(package, "word/document.xml");
+        Assert.Single(xml.Descendants(W + "drawing"));
+        Assert.Contains(package.Entries, entry => entry.FullName.StartsWith("word/media/image") && entry.FullName.EndsWith(".png"));
+    }
+
+    [Fact]
     public void RendersColumnAlignmentsWithInheritedMargins()
     {
         var result = PdfConversion.Compose(Composition());

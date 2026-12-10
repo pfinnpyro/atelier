@@ -86,6 +86,12 @@ pub enum CanvasOp {
         /// 0 = y is the top of the text, 1 = the baseline, 2 = the bottom.
         #[serde(default)]
         baseline: u8,
+        #[serde(default)]
+        box_width: Option<f64>,
+        #[serde(default)]
+        box_height: Option<f64>,
+        #[serde(default)]
+        fit: u8,
     },
     Image {
         x: f64,
@@ -311,12 +317,19 @@ pub fn build(width: f64, height: f64, ops: Vec<CanvasOp>, font: &str) -> Result<
                     angle,
                     align,
                     baseline,
+                    box_width,
+                    box_height,
+                    fit,
                 } => {
                     chars += text.chars().count();
                     if !finite(&[x, y, angle])
                         || !(1.0..=400.0).contains(&size)
                         || align > 2
                         || baseline > 2
+                        || fit > 2
+                        || (fit != 0
+                            && (box_width.is_none_or(|v| v <= 0.0 || !v.is_finite())
+                                || box_height.is_none_or(|v| v <= 0.0 || !v.is_finite())))
                         || chars > MAX_CHARS
                         || text.chars().any(char::is_control)
                         || family.as_ref().is_some_and(|f| f.trim().is_empty())
@@ -339,6 +352,11 @@ pub fn build(width: f64, height: f64, ops: Vec<CanvasOp>, font: &str) -> Result<
                         across: align,
                         // The drawing code reads 0 as top, 1 as baseline, 2 as bottom.
                         down: baseline,
+                        fit: if fit == 0 {
+                            None
+                        } else {
+                            Some((box_width.unwrap_or(0.0), box_height.unwrap_or(0.0), fit))
+                        },
                     })
                 }
                 CanvasOp::Image {

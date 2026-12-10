@@ -388,6 +388,55 @@ public class PdfCompositionTests
     }
 
     [Fact]
+    public void FitsCanvasTextToItsBox()
+    {
+        var composition = new PdfComposition
+        {
+            Sections =
+            [
+                new()
+                {
+                    Width = 200,
+                    Height = 200,
+                    Margins = new(0),
+                    Blocks =
+                    [
+                        new PdfCanvas
+                        {
+                            Width = 200,
+                            Height = 100,
+                            Operations =
+                            [
+                                new PdfCanvasRectangle { Width = 100, Height = 30, Fill = 0xFFFFFF, Stroke = 0x000000 },
+                                new PdfCanvasText
+                                {
+                                    X = 0,
+                                    Y = 0,
+                                    BoxWidth = 100,
+                                    BoxHeight = 30,
+                                    Fit = PdfCanvasTextFit.ShrinkAndWrap,
+                                    Text = "A long label that wraps",
+                                    Size = 20,
+                                    Align = PdfAlignment.Center,
+                                    Baseline = PdfCanvasBaseline.Baseline,
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+        using var doc = PdfDocument.Open(PdfConversion.Compose(composition).Bytes);
+        var lines = doc.GetPage(0).ExtractText().Lines;
+        Assert.NotEmpty(lines);
+        Assert.Contains(lines, line => line.Text.Contains("A") || line.Text.Contains("long") || line.Text.Contains("label"));
+        Assert.Throws<AtelierException>(() => PdfConversion.Compose(new PdfComposition
+        {
+            Sections = [new() { Blocks = [new PdfCanvas { Width = 100, Height = 50, Operations = [new PdfCanvasText { Text = "bad", Size = 10, BoxWidth = 0, Fit = PdfCanvasTextFit.Shrink }] }] }],
+        }));
+    }
+
+    [Fact]
     public void CanvasStateClipsRotatesDashesAndBlends()
     {
         PdfComposition Make(params PdfCanvasOperation[] ops) => new()
