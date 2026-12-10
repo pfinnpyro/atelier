@@ -1,5 +1,6 @@
 //! What every reader produces and the layout consumes. Lengths are points.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 pub type Rgb = [u8; 3];
@@ -157,6 +158,23 @@ pub struct SignatureArea {
 }
 
 #[derive(Clone, Debug)]
+pub struct Checkbox {
+    pub name: Rc<str>,
+    pub tooltip: Option<Rc<str>>,
+    pub size: f64,
+    pub checked: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum FormControl {
+    Signature,
+    Checkbox {
+        checked: bool,
+        tooltip: Option<Rc<str>>,
+    },
+}
+
+#[derive(Clone, Debug)]
 pub struct Para {
     pub align: Align,
     pub left: f64,
@@ -177,6 +195,7 @@ pub struct Para {
     pub label: Option<Label>,
     pub gutter_label: Option<(Label, f64)>,
     pub signature: Option<SignatureArea>,
+    pub checkbox: Option<Checkbox>,
     pub origin: Option<String>,
     pub runs: Vec<Inline>,
     /// A name page references can point at: the page of the paragraph's first line.
@@ -208,6 +227,7 @@ impl Default for Para {
             label: None,
             gutter_label: None,
             signature: None,
+            checkbox: None,
             origin: None,
             runs: Vec::new(),
             mark: Rc::new(Char::default()),
@@ -348,6 +368,7 @@ impl Default for Section {
 #[derive(Clone, Debug, Default)]
 pub struct Doc {
     pub title: String,
+    pub info: BTreeMap<String, String>,
     /// Fail instead of substituting fonts or dropping characters.
     pub strict_fonts: bool,
     pub sections: Vec<Section>,

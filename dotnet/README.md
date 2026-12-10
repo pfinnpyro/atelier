@@ -15,7 +15,8 @@ packages or use `Atelier.Net` for all of them.
 
 Core supplies the shared native engine for rendering, editing, export,
 security, and conversion. Conversion also uses Rendering for raster
-content in Word exports. Intake uses a separate CLI executable.
+content in Word exports and Security for encrypted PDF publishing. Intake
+uses a separate CLI executable.
 The Windows x64 build includes the native DLL as a NuGet runtime asset.
 
 ### Author an Atelier document
@@ -100,6 +101,81 @@ its right edge. `PdfSection.MarginOverride` is null when the section inherits
 the document margins.
 
 Existing `PdfComposition` calls use the same model and layout engine.
+
+### Compose named PDF form controls
+
+Add a `PdfCheckbox` wherever you would add a flowing block, including in
+a table cell. Give each field a unique name. A PDF viewer can toggle the
+checkbox and save its value with the file.
+
+```csharp
+var document = new AtelierDocument
+{
+    Sections =
+    [
+        new PdfSection
+        {
+            Blocks =
+            [
+                new PdfCheckbox { FieldName = "Inspection complete", Label = "Done", Checked = true },
+                new PdfCheckbox { FieldName = "Review approved", Label = "Approved" },
+            ],
+        },
+    ],
+};
+byte[] pdf = document.ToPdf().Bytes;
+```
+
+`Size` sets both sides of the square in points and `Gap` sets the distance
+to its label. Atelier lays out the label separately and uses it as the
+field's accessible description unless you supply `Tooltip`. The square
+keeps its dimensions as a table row grows. Each control has printable
+checked and unchecked appearances. Use the PDF in a form-capable viewer
+to edit field values.
+
+The versioned Atelier source preserves field names and initial states.
+DOCX export writes named checkbox content controls. On Word import,
+Atelier preserves the checked state as a printed mark and reports the
+loss of interactivity. A checkbox in repeating content must appear only
+once in the finished PDF.
+Use `PdfSignatureBlock.FieldName` to add a named signature field.
+
+### Publish with metadata and encryption
+
+```csharp
+using Atelier.Conversion;
+using Atelier.Security;
+
+var document = new AtelierDocument
+{
+    Metadata = new PdfMetadata
+    {
+        FileName = "inspection-104.pdf",
+        Title = "Equipment inspection",
+        Author = "Sam Rivera",
+        Subject = "Receiving inspection",
+        DocumentNumber = "INS-104",
+        Revision = "B",
+        Custom = new() { ["Department"] = "Quality" },
+    },
+    Sections = [new() { Blocks = [new PdfParagraph("Inspection results")] }],
+};
+
+var output = document.ToEncryptedPdf(openingPassword, ownerPassword,
+    PdfPermissions.Print | PdfPermissions.FillForms);
+```
+
+Atelier writes the author to the PDF's Author entry and identifies
+itself separately as the Producer. `FileName` is a publishing hint
+returned with the result. The caller chooses the actual path and download
+name. `ToEncryptedPdf` uses native AES-256 and accepts passwords at
+publish time. The serialized document source contains no passwords.
+The security engine rejects encryption of PDFs containing signature fields.
+
+`PdfConversion.FromWord` converts DOCX, DOC, RTF, and ODT to PDF.
+`AtelierDocument.ToDocx()` exports editable Word files from the authored
+model. Atelier does not reconstruct editable Word documents from arbitrary
+PDF input.
 
 ### Render
 

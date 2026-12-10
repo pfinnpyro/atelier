@@ -151,6 +151,7 @@ public readonly record struct PdfThickness(double Top, double Left, double Botto
 [JsonDerivedType(typeof(PdfList), "list")]
 [JsonDerivedType(typeof(PdfTable), "table")]
 [JsonDerivedType(typeof(PdfSignatureBlock), "signature")]
+[JsonDerivedType(typeof(PdfCheckbox), "checkbox")]
 [JsonDerivedType(typeof(PdfCanvas), "canvas")]
 public abstract class PdfBlock
 {
@@ -480,7 +481,7 @@ public enum PdfVerticalAlignment
     Bottom,
 }
 
-/// <summary>A table cell containing paragraphs, lists, images, or a nested table with no further tables.</summary>
+/// <summary>A table cell containing paragraphs, lists, images, checkboxes, or a nested table with no further tables.</summary>
 public sealed class PdfTableCell
 {
     /// <summary>Optional override of the starting column alignment.</summary>
@@ -564,4 +565,27 @@ public sealed class PdfSignatureBlock : PdfBlock
 
     /// <summary>Height reserved above the line in points.</summary>
     public double Height { get; init; } = 42;
+}
+
+
+/// <summary>A square, printable PDF form checkbox with an optional flowing label.</summary>
+public sealed class PdfCheckbox : PdfBlock
+{
+    /// <summary>Unique AcroForm name. Use a nonempty name without periods or extra whitespace.</summary>
+    public required string FieldName { get; init; }
+
+    /// <summary>Optional text displayed to the right of the checkbox.</summary>
+    public string Label { get; init; } = "";
+
+    /// <summary>Accessible description. Defaults to the visible label when supplied.</summary>
+    public string? Tooltip { get; init; }
+
+    /// <summary>Width and height of the square, in points. The box keeps this size as the row grows.</summary>
+    public double Size { get; init; } = 10;
+
+    /// <summary>Distance from the checkbox to its label, in points.</summary>
+    public double Gap { get; init; } = 5;
+
+    /// <summary>Whether the PDF opens with the checkbox selected.</summary>
+    public bool Checked { get; init; }
 }

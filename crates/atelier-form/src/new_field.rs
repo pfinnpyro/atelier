@@ -169,6 +169,7 @@ impl NewField {
 pub(crate) struct Added {
     pub slot: PageSlot,
     pub field: NewField,
+    border_width: Option<f64>,
     /// How far the page was turned when the field was added, so its text
     /// reads the way the page does.
     pub rotation: u16,
@@ -293,6 +294,12 @@ impl Added {
             d.insert("Q", Object::Integer(1));
         }
         let mut mk = Dict::new();
+        if let Some(width) = self.border_width {
+            mk.insert("BC", Object::Array(vec![Object::Integer(0)]));
+            let mut border = Dict::new();
+            border.insert("W", Object::Real(width));
+            d.insert("BS", Object::Dict(border));
+        }
         if self.rotation != 0 {
             mk.insert("R", Object::Integer(i64::from(self.rotation)));
         }
@@ -357,6 +364,19 @@ impl Session {
     /// Adds a field to a page and returns its index in the form. The
     /// field's name is made unique.
     pub fn add_field(&mut self, page: usize, field: NewField) -> Result<usize> {
+        self.add_field_with_border(page, field, None)
+    }
+
+    /// Adds a field with an optional solid black widget border in PDF points.
+    pub fn add_field_with_border(
+        &mut self,
+        page: usize,
+        field: NewField,
+        border_width: Option<f64>,
+    ) -> Result<usize> {
+        if border_width.is_some_and(|width| !(0.0..=12.0).contains(&width)) {
+            return Err(invalid("Invalid widget border width"));
+        }
         let slot = *self
             .order
             .get(page)
@@ -386,6 +406,7 @@ impl Session {
         }
         let added = Added {
             slot,
+            border_width,
             rotation: self.rotation(page),
             field: NewField {
                 name: self.unique_field_name(&field.name),

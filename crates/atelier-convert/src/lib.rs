@@ -27,6 +27,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub use composition::{Composition, Watermark, compose_pdf, watermark_tile};
+pub use model::FormControl;
 
 pub use report::{Report, measure_text, measure_text_styled, png_pdf, png_pdf_on_page, report_pdf};
 
@@ -195,7 +196,7 @@ fn convert_bytes(data: &[u8], omit_links: bool) -> Result<Pdf, ConversionError> 
         }
     }
     Ok(Pdf {
-        bytes: pdf::write(&out, &doc.title),
+        bytes: pdf::write_with_metadata(&out, &doc.title, &doc.info),
         pages: out.pages.len(),
         warnings: out.warnings,
     })

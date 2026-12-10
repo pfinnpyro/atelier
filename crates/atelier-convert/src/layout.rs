@@ -55,12 +55,13 @@ pub enum Op {
         /// Measured from the page instead of from here.
         page: (bool, bool),
     },
-    Signature {
+    Field {
         x: f64,
         y: f64,
         w: f64,
         h: f64,
         name: Rc<str>,
+        control: FormControl,
     },
     Link {
         x: f64,
@@ -77,7 +78,7 @@ impl Op {
             Op::Text { x, y, .. }
             | Op::Rect { x, y, .. }
             | Op::Link { x, y, .. }
-            | Op::Signature { x, y, .. } => {
+            | Op::Field { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
@@ -863,12 +864,13 @@ impl Layout<'_> {
                 });
             }
             if let Some(name) = &area.name {
-                ops.push(Op::Signature {
+                ops.push(Op::Field {
                     x: 0.0,
                     y: top,
                     w: area.width,
                     h: area.height,
                     name: name.clone(),
+                    control: FormControl::Signature,
                 });
             }
             ops.push(Op::Rect {
@@ -883,6 +885,29 @@ impl Layout<'_> {
                 ops,
                 ..Default::default()
             }];
+        }
+        if let Some(checkbox) = &p.checkbox {
+            let first = &mut strips[0];
+            let height = if p.runs.is_empty() {
+                checkbox.size
+            } else {
+                first.height.max(checkbox.size)
+            };
+            for op in &mut first.ops {
+                op.shift(0.0, (height - first.height) / 2.0);
+            }
+            first.height = height;
+            first.ops.push(Op::Field {
+                x: 0.0,
+                y: (height - checkbox.size) / 2.0,
+                w: checkbox.size,
+                h: checkbox.size,
+                name: checkbox.name.clone(),
+                control: FormControl::Checkbox {
+                    checked: checkbox.checked,
+                    tooltip: checkbox.tooltip.clone(),
+                },
+            });
         }
         let n = strips.len();
         if let Some(anchor) = &p.anchor {

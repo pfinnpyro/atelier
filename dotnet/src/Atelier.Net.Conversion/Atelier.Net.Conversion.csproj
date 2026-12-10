@@ -11,5 +11,6 @@
   <ItemGroup>
     <ProjectReference Include="../Atelier.Net.Core/Atelier.Net.Core.csproj" />
     <ProjectReference Include="../Atelier.Net.Rendering/Atelier.Net.Rendering.csproj" />
+    <ProjectReference Include="../Atelier.Net.Security/Atelier.Net.Security.csproj" />
   </ItemGroup>
 </Project>

@@ -20,6 +20,10 @@ internal sealed class WordPackage(AtelierDocument composition)
     private const string WordType = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
     private static readonly XNamespace Cp = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
     private static readonly XNamespace Dc = "http://purl.org/dc/elements/1.1/";
+    private static readonly XNamespace W14 = "http://schemas.microsoft.com/office/word/2010/wordml";
+    private static readonly XNamespace Mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    private static readonly XNamespace CustomProperties = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties";
+    private static readonly XNamespace PropertyTypes = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes";
     private readonly XElement contentTypes = new(Ct + "Types",
         new XElement(Ct + "Default", new XAttribute("Extension", "rels"), new XAttribute("ContentType", "application/vnd.openxmlformats-package.relationships+xml")),
         new XElement(Ct + "Default", new XAttribute("Extension", "xml"), new XAttribute("ContentType", "application/xml")),
@@ -31,6 +35,7 @@ internal sealed class WordPackage(AtelierDocument composition)
     private ZipArchive archive = null!;
     private int mediaId;
     private int drawingId;
+    private int controlId;
 
     private static XElement Element(string name, params object?[] children) => new(W + name, children);
     private static XElement Value(string name, object value) => Element(name, Attribute("val", value));
@@ -72,14 +77,54 @@ internal sealed class WordPackage(AtelierDocument composition)
             }
             SavePart("document.xml", Root("document", body), "document.main");
             SaveRelationships(document);
-            WriteXml("docProps/core.xml", new XElement(Cp + "coreProperties", new XElement(Dc + "title", composition.Title)));
-            Register("docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
-            WriteXml("_rels/.rels", new XElement(Rel + "Relationships",
-                Relationship("rId1", R + "officeDocument", "word/document.xml"),
-                Relationship("rId2", (XNamespace)"http://schemas.openxmlformats.org/package/2006/relationships/metadata" + "core-properties", "docProps/core.xml")));
+            var properties = new XElement(Rel + "Relationships",
+                Relationship("rId1", R + "officeDocument", "word/document.xml"));
+            WriteProperties(properties);
+            WriteXml("_rels/.rels", properties);
             WriteXml("[Content_Types].xml", contentTypes);
         }
         return new WordExportResult(bytes.ToArray(), warnings.ToArray());
+    }
+
+    private void WriteProperties(XElement relationships)
+    {
+        var metadata = composition.Metadata;
+        WriteXml("docProps/core.xml", new XElement(Cp + "coreProperties",
+            new XElement(Dc + "title", metadata?.Title ?? composition.Title),
+            Property(Dc + "creator", metadata?.Author),
+            Property(Dc + "subject", metadata?.Subject),
+            Property(Cp + "keywords", metadata?.Keywords),
+            Property(Cp + "revision", metadata?.Revision)));
+        Register("docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
+        relationships.Add(Relationship("rId2",
+            (XNamespace)"http://schemas.openxmlformats.org/package/2006/relationships/metadata" + "core-properties",
+            "docProps/core.xml"));
+
+        if (metadata is null)
+            return;
+        var custom = new Dictionary<string, string>(metadata.Custom, StringComparer.OrdinalIgnoreCase);
+        Add("FileName", metadata.FileName);
+        Add("DocumentNumber", metadata.DocumentNumber);
+        Add("SubjectReference", metadata.SubjectReference);
+        Add("Creator", metadata.Creator);
+        if (custom.Count == 0)
+            return;
+        WriteXml("docProps/custom.xml", new XElement(CustomProperties + "Properties",
+            custom.Select((entry, index) => new XElement(CustomProperties + "property",
+                new XAttribute("fmtid", "{D5CDD505-2E9C-101B-9397-08002B2CF9AE}"),
+                new XAttribute("pid", index + 2),
+                new XAttribute("name", entry.Key),
+                new XElement(PropertyTypes + "lpwstr", entry.Value)))));
+        Register("docProps/custom.xml", "application/vnd.openxmlformats-officedocument.custom-properties+xml");
+        relationships.Add(Relationship("rId3", R + "custom-properties", "docProps/custom.xml"));
+
+        void Add(string name, string? value)
+        {
+            if (value is not null)
+                custom.Add(name, value);
+        }
+
+        static XElement? Property(XName name, string? value) => value is null ? null : new XElement(name, value);
     }
 
     private static void ValidatePage(PdfSection section, PdfThickness margins, double width)
@@ -136,8 +181,38 @@ internal sealed class WordPackage(AtelierDocument composition)
         PdfTable table when depth < 2 => [Table(part, table, width, depth)],
         PdfSignatureBlock signature when depth == 0 => Signature(part, signature, width),
         PdfCanvas canvas => [CanvasParagraph(part, canvas, width, inherited)],
+        PdfCheckbox checkbox => [CheckboxParagraph(part, checkbox, inherited)],
         _ => throw new ArgumentException("Unsupported Word block."),
     };
+
+    private XElement CheckboxParagraph(Part part, PdfCheckbox checkbox, PdfAlignment? inherited)
+    {
+        const string symbolFont = "Segoe UI Symbol";
+        var mark = Run(part, new PdfTextRun(checkbox.Checked ? "☑" : "☐")
+        {
+            Font = symbolFont,
+            FontSize = checkbox.Size,
+        });
+        var paragraph = Paragraph(part, new PdfParagraph { Runs = [] }, inherited);
+        paragraph.Add(Element("sdt",
+            Element("sdtPr",
+                Value("id", ++controlId),
+                Value("tag", checkbox.FieldName),
+                Value("alias", checkbox.Tooltip ?? (string.IsNullOrEmpty(checkbox.Label) ? checkbox.FieldName : checkbox.Label)),
+                new XElement(W14 + "checkbox",
+                    new XElement(W14 + "checked", new XAttribute(W14 + "val", checkbox.Checked ? "1" : "0")),
+                    new XElement(W14 + "checkedState", new XAttribute(W14 + "val", "2611"), new XAttribute(W14 + "font", symbolFont)),
+                    new XElement(W14 + "uncheckedState", new XAttribute(W14 + "val", "2610"), new XAttribute(W14 + "font", symbolFont)))),
+            Element("sdtContent", mark)));
+        if (checkbox.Label.Length > 0)
+        {
+            if (checkbox.Gap > 0)
+                paragraph.Add(Element("r", Element("rPr", Value("spacing", Twips(checkbox.Gap))),
+                    Element("t", new XAttribute(XNamespace.Xml + "space", "preserve"), " ")));
+            paragraph.Add(Run(part, new PdfTextRun(checkbox.Label)));
+        }
+        return paragraph;
+    }
 
     private XElement Paragraph(Part part, PdfParagraph paragraph, PdfAlignment? inherited = null, (int Id, double Left, double First, double Tab)? numbering = null, bool keepNext = false)
     {
@@ -592,7 +667,9 @@ internal sealed class WordPackage(AtelierDocument composition)
     private static XElement Root(string name, object content) => Element(name,
         new XAttribute(XNamespace.Xmlns + "w", W), new XAttribute(XNamespace.Xmlns + "r", R),
         new XAttribute(XNamespace.Xmlns + "wp", Wp), new XAttribute(XNamespace.Xmlns + "a", A),
-        new XAttribute(XNamespace.Xmlns + "pic", Pic), new XAttribute(XNamespace.Xmlns + "v", V), content);
+        new XAttribute(XNamespace.Xmlns + "pic", Pic), new XAttribute(XNamespace.Xmlns + "v", V),
+        new XAttribute(XNamespace.Xmlns + "w14", W14), new XAttribute(XNamespace.Xmlns + "mc", Mc),
+        new XAttribute(Mc + "Ignorable", "w14"), content);
     private static XElement Extent(XName name, int width, int height) => new(name, new XAttribute("cx", width), new XAttribute("cy", height));
     private static XElement Position(string axis, int offset) => new(Wp + ("position" + axis), new XAttribute("relativeFrom", "page"), new XElement(Wp + "posOffset", offset));
     private static XElement Shading(uint rgb) => Element("shd", Attribute("val", "clear"), Attribute("fill", Hex(rgb)));

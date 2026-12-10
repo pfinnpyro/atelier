@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use atelier_convert::{Pdf, Watermark, compose_pdf, watermark_tile};
-use atelier_form::{NewField, NewFieldKind, Session, WatermarkPlacement, place_watermark};
+use atelier_convert::{FormControl, Pdf, Watermark, compose_pdf, watermark_tile};
+use atelier_form::{NewField, NewFieldKind, Session, Value, WatermarkPlacement, place_watermark};
 use atelier_syntax::{Access, Document, Permissions, Rect, Update};
 use serde::Deserialize;
 
@@ -47,12 +47,26 @@ pub(crate) fn compose(input: &[u8]) -> Outcome<Pdf> {
         let mut session = Session::new(doc);
         for field in composed.fields {
             let [x0, y0, x1, y1] = field.rect;
-            session
-                .add_field(
-                    field.page,
-                    NewField::new(field.name, NewFieldKind::Signature, Rect { x0, y0, x1, y1 }),
-                )
-                .map_err(engine_error)?;
+            let rect = Rect { x0, y0, x1, y1 };
+            match field.control {
+                FormControl::Signature => {
+                    session
+                        .add_field(
+                            field.page,
+                            NewField::new(field.name, NewFieldKind::Signature, rect),
+                        )
+                        .map_err(engine_error)?;
+                }
+                FormControl::Checkbox { checked, tooltip } => {
+                    let mut widget = NewField::new(field.name, NewFieldKind::Checkbox, rect);
+                    widget.tooltip = tooltip.map(|text| text.to_string());
+                    let index = session
+                        .add_field_with_border(field.page, widget, Some(0.75))
+                        .map_err(engine_error)?;
+                    let state = if checked { "Yes" } else { "Off" };
+                    session.set(index, Value::State(state.into()));
+                }
+            }
         }
         let built = session.build().map_err(engine_error)?;
         pdf.bytes = built.doc.data().to_vec();

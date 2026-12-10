@@ -348,6 +348,14 @@ pub(crate) fn safe(url: &str) -> bool {
 }
 
 pub fn write(out: &Output, title: &str) -> Vec<u8> {
+    write_with_metadata(out, title, &BTreeMap::new())
+}
+
+pub fn write_with_metadata(
+    out: &Output,
+    title: &str,
+    metadata: &BTreeMap<String, String>,
+) -> Vec<u8> {
     let mut w = Writer::default();
     let pages_ref = w.reserve();
 
@@ -533,7 +541,7 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
                         }
                     }
                 }
-                Op::Signature { .. } => {}
+                Op::Field { .. } => {}
                 Op::Link {
                     x,
                     y,
@@ -605,6 +613,12 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
         info.insert(
             Name::new("Title"),
             Object::String(PdfString::from_text(title)),
+        );
+    }
+    for (key, value) in metadata {
+        info.insert(
+            Name::new(key.as_str()),
+            Object::String(PdfString::from_text(value)),
         );
     }
     let info = w.add(Object::Dict(info));

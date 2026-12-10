@@ -651,3 +651,58 @@ fn table_rows_keep_with_the_following_rows() {
         assert!(kept[1].contains(r), "{kept:?}");
     }
 }
+
+#[test]
+fn composed_checkbox_widgets_have_names_rectangles_and_switchable_appearances() {
+    use atelier_form::{FieldKind, Form, Session, Value};
+
+    let result = composition::compose(br#"{
+        "title": "Inspection", "font": "Arial", "fontSize": 10,
+        "margins": {"top":20,"left":20,"bottom":20,"right":20},
+        "sections": [{"width":300,"height":300,"suppressWatermark":false,"blocks":[
+            {"kind":"checkbox","fieldName":"Checked","label":"Inspect equipment","size":10,"gap":5,"checked":true},
+            {"kind":"checkbox","fieldName":"Unchecked","label":"Record pressure","size":10,"gap":5,"checked":false}
+        ]}]
+    }"#).unwrap();
+    let document = Arc::new(Document::open_unencrypted_only(result.bytes).unwrap());
+    let form = Form::load(&document).unwrap().unwrap();
+    for (name, label, state) in [
+        ("Checked", "Inspect equipment", "Yes"),
+        ("Unchecked", "Record pressure", "Off"),
+    ] {
+        let field = form.field(name).unwrap();
+        assert_eq!(field.kind, FieldKind::Checkbox);
+        assert_eq!(field.tooltip.as_deref(), Some(label));
+        assert!(field.value.same_as(&Value::State(state.into())));
+        assert!(!field.is_read_only());
+        let widget = &field.widgets[0];
+        assert_eq!(widget.page, Some(0));
+        assert_eq!(widget.annot_flags & 4, 4);
+        assert_eq!(widget.rect.width(), 10.0);
+        assert_eq!(widget.rect.height(), 10.0);
+        let Object::Dict(dict) = document.get(widget.obj).unwrap() else {
+            panic!("missing widget dictionary");
+        };
+        assert_eq!(dict.get(b"AS"), Some(&Object::Name(Name::new(state))));
+        let appearances = document.get_key(&dict, b"AP").unwrap();
+        let states = document
+            .get_key(appearances.as_dict().unwrap(), b"N")
+            .unwrap();
+        let states = states.as_dict().unwrap();
+        assert!(states.contains_key(b"Off") && states.contains_key(b"Yes"));
+    }
+
+    let mut edit = Session::new(document);
+    edit.set(0, Value::State("Off".into()));
+    edit.set(1, Value::State("Yes".into()));
+    let updated = edit.build().unwrap();
+    let toggled = Form::load(&updated.doc).unwrap().unwrap();
+    assert_eq!(
+        toggled.field("Checked").unwrap().value,
+        Value::State("Off".into())
+    );
+    assert_eq!(
+        toggled.field("Unchecked").unwrap().value,
+        Value::State("Yes".into())
+    );
+}

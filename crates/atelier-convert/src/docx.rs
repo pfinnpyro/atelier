@@ -71,6 +71,44 @@ fn on(n: &Node) -> bool {
     !matches!(n.attr("val"), Some("0" | "false" | "off" | "none"))
 }
 
+fn checkbox_drawing(size: f64, checked: bool) -> crate::metafile::Drawing {
+    use crate::metafile::{Drawing, Seg, Shape};
+    let stroke = |segs, width| Shape::Path {
+        segs,
+        fill: None,
+        even_odd: false,
+        stroke: Some(([0; 3], width)),
+    };
+    let edge = 0.375;
+    let far = size - edge;
+    let mut shapes = vec![stroke(
+        vec![
+            Seg::Move((edge, edge)),
+            Seg::Line((far, edge)),
+            Seg::Line((far, far)),
+            Seg::Line((edge, far)),
+            Seg::Close,
+        ],
+        0.75,
+    )];
+    if checked {
+        shapes.push(stroke(
+            vec![
+                Seg::Move((size * 0.2, size * 0.5)),
+                Seg::Line((size * 0.42, size * 0.72)),
+                Seg::Line((size * 0.8, size * 0.28)),
+            ],
+            1.0,
+        ));
+    }
+    Drawing {
+        width: size,
+        height: size,
+        shapes,
+        incomplete: false,
+    }
+}
+
 fn toggle(p: &Node, name: &str, to: &mut bool) {
     if let Some(n) = p.child(name) {
         *to = on(n);
@@ -916,7 +954,23 @@ impl<'a> Reader<'a> {
                     self.inlines(e, base, out)?;
                 }
                 "sdt" => {
-                    if let Some(c) = e.child("sdtContent") {
+                    if let Some(checkbox) =
+                        e.child("sdtPr").and_then(|props| props.child("checkbox"))
+                    {
+                        let checked = checkbox.child("checked").is_some_and(on);
+                        let size = e
+                            .child("sdtContent")
+                            .and_then(|content| content.child("r"))
+                            .and_then(|run| run.child("rPr"))
+                            .and_then(|props| props.child("sz"))
+                            .and_then(|size| size.attr("val"))
+                            .and_then(|size| size.parse::<f64>().ok())
+                            .map(|size| size / 2.0)
+                            .filter(|size| (4.0..=48.0).contains(size))
+                            .unwrap_or(base.size.clamp(4.0, 48.0));
+                        out.push(Inline::Drawing(Rc::new(checkbox_drawing(size, checked))));
+                        self.doc.warn("Word checkbox content controls retain their checked state as printed marks.");
+                    } else if let Some(c) = e.child("sdtContent") {
                         self.inlines(c, base, out)?;
                     }
                 }
@@ -1699,6 +1753,53 @@ pub fn read(zip: &Zip) -> Result<Doc, String> {
     r.doc.even_odd = settings.child("evenAndOddHeaders").is_some_and(on);
     if let Some(core) = zip.xml("docProps/core.xml")? {
         r.doc.title = core.child("title").map(Node::text).unwrap_or_default();
+        for (source, target) in [
+            ("creator", "Author"),
+            ("subject", "Subject"),
+            ("keywords", "Keywords"),
+            ("revision", "Revision"),
+        ] {
+            if let Some(value) = core.child(source).map(Node::text) {
+                r.doc.info.insert(target.into(), value);
+            }
+        }
+    }
+    if let Some(custom) = zip.xml("docProps/custom.xml")? {
+        for property in custom
+            .els()
+            .filter(|node| node.name == "property")
+            .take(128)
+        {
+            let Some(name) = property.attr("name") else {
+                continue;
+            };
+            if name.is_empty()
+                || name.len() > 127
+                || name.trim() != name
+                || name.chars().any(char::is_control)
+                || matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "title"
+                        | "producer"
+                        | "author"
+                        | "subject"
+                        | "keywords"
+                        | "revision"
+                        | "creationdate"
+                        | "moddate"
+                        | "trapped"
+                )
+                || r.doc.info.keys().any(|key| key.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            if let Some(value) = property
+                .els()
+                .find(|child| matches!(child.name.as_str(), "lpwstr" | "lpstr" | "i4" | "int"))
+            {
+                r.doc.info.insert(name.into(), value.text());
+            }
+        }
     }
     if zip.has("word/vbaProject.bin") {
         r.doc.warn("The document's macros were ignored.");

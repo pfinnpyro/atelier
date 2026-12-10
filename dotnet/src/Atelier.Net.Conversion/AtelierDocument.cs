@@ -1,3 +1,5 @@
+using Atelier.Security;
+
 namespace Atelier.Conversion;
 
 /// <summary>Atelier's document model for authored content and layout.</summary>
@@ -6,6 +8,9 @@ public class AtelierDocument
 {
     /// <summary>Document metadata title.</summary>
     public string Title { get; init; } = "";
+
+    /// <summary>Optional metadata for the exported document.</summary>
+    public PdfMetadata? Metadata { get; init; }
 
     /// <summary>Default font family. The result reports substitutions.</summary>
     public string Font { get; init; } = "Times New Roman";
@@ -32,6 +37,18 @@ public class AtelierDocument
 
     /// <summary>Composes and verifies the finished PDF in the native engine, then returns its bytes, page count, and layout warnings.</summary>
     public PdfConversionResult ToPdf() => PdfConversion.Compose(this);
+
+    /// <summary>Composes an AES-256 encrypted PDF using Atelier's native security engine.</summary>
+    /// <remarks>Passwords are supplied at publish time and are outside the serialized document model.</remarks>
+    public PdfConversionResult ToEncryptedPdf(string openingPassword, string ownerPassword,
+        PdfPermissions permissions = PdfPermissions.All)
+    {
+        ArgumentNullException.ThrowIfNull(openingPassword);
+        ArgumentNullException.ThrowIfNull(ownerPassword);
+        var result = ToPdf();
+        using var pdf = result.OpenPdf();
+        return result with { Bytes = pdf.ExportEncrypted(openingPassword, ownerPassword, permissions) };
+    }
 
     /// <summary>Exports this document as an editable Office Open XML file.</summary>
     public WordExportResult ToDocx() => WordExport.ToDocx(this);
