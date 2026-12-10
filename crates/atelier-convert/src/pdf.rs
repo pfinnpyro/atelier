@@ -447,8 +447,7 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
         let o = w.stream(d, &p.data, !p.jpeg);
         images.insert(Name::new(format!("I{i}")), o);
     }
-    // Drawings use the fonts and bitmaps too; each fills the unit square,
-    // as a bitmap does.
+    // Vector Forms share fonts and bitmaps and retain their own point coordinates.
     let mut states = Dict::new();
     for g in &out.images {
         let Graphic::Vector(v) = g else { continue };
@@ -477,10 +476,6 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
             ("Type", name("XObject")),
             ("Subtype", name("Form")),
             ("BBox", numbers(&[0.0, 0.0, v.width, v.height])),
-            (
-                "Matrix",
-                numbers(&[1.0 / v.width, 0.0, 0.0, 1.0 / v.height, 0.0, 0.0]),
-            ),
             ("Resources", inner.clone()),
         ]);
         let o = w.stream(d, drawing(v, out).as_bytes(), true);
@@ -519,11 +514,24 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
                     );
                 }
                 Op::Image { x, y, w, h, id, .. } => {
-                    let _ = writeln!(
-                        s,
-                        "q {w:.3} 0 0 {h:.3} {x:.3} {:.3} cm /I{id} Do Q",
-                        flip(y + h)
-                    );
+                    let bottom = flip(y + h);
+                    match &out.images[*id] {
+                        Graphic::Vector(v) => {
+                            // Scale the authored Form directly into its destination.
+                            let sx = w / v.width;
+                            let sy = h / v.height;
+                            let _ = writeln!(
+                                s,
+                                "q {sx:.12} 0 0 {sy:.12} {x:.3} {bottom:.3} cm /I{id} Do Q"
+                            );
+                        }
+                        Graphic::Raster(_) => {
+                            let _ = writeln!(
+                                s,
+                                "q {w:.3} 0 0 {h:.3} {x:.3} {bottom:.3} cm /I{id} Do Q"
+                            );
+                        }
+                    }
                 }
                 Op::Signature { .. } => {}
                 Op::Link {
