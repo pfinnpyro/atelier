@@ -678,6 +678,21 @@ impl Rewriter<'_, '_, '_> {
         Ok(())
     }
 
+    fn clip(&self, args: &[Object]) -> Result<()> {
+        nums::<0>(args)?;
+        let Some(bounds) = self.path_bounds else {
+            return Err(unsupported("A clipping path has no geometry"));
+        };
+        let t = self.state.ctm;
+        let axis_aligned = (t.b == 0.0 && t.c == 0.0) || (t.a == 0.0 && t.d == 0.0);
+        if !self.single_rect || !axis_aligned || !contains(bounds, self.page.crop_box) {
+            return Err(unsupported(
+                "Only page-sized rectangular clipping paths are supported",
+            ));
+        }
+        Ok(())
+    }
+
     fn paint(&mut self, op: &[u8]) -> Result<()> {
         let path = std::mem::take(&mut self.path);
         let single_rect = std::mem::take(&mut self.single_rect);
@@ -782,7 +797,28 @@ impl Rewriter<'_, '_, '_> {
         if !self.path.is_empty()
             && !matches!(
                 op,
-                b"m" | b"l"
+                b"q" | b"Q"
+                    | b"w"
+                    | b"J"
+                    | b"j"
+                    | b"M"
+                    | b"g"
+                    | b"rg"
+                    | b"k"
+                    | b"G"
+                    | b"RG"
+                    | b"K"
+                    | b"cs"
+                    | b"CS"
+                    | b"sc"
+                    | b"SC"
+                    | b"scn"
+                    | b"SCN"
+                    | b"gs"
+                    | b"W"
+                    | b"W*"
+                    | b"m"
+                    | b"l"
                     | b"re"
                     | b"c"
                     | b"v"
@@ -867,6 +903,7 @@ impl Rewriter<'_, '_, '_> {
                 nums::<0>(args)?;
                 self.paint(op)?;
             }
+            b"W" | b"W*" => self.clip(args)?,
             b"n" => {
                 nums::<0>(args)?;
                 self.path.clear();

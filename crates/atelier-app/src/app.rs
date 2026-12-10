@@ -38,9 +38,11 @@ mod mac;
 mod menu;
 mod navigation;
 mod organize;
+mod page_content;
 mod pages;
 mod print;
 mod profiles;
+mod proof;
 mod protect;
 #[cfg(test)]
 mod quality_tests;
@@ -54,9 +56,17 @@ mod security;
 mod security_provider;
 mod settings_window;
 mod sidebar;
+mod workspace_controls;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CanvasTools {
+    Edit,
+    Review,
+}
 mod signatures;
 mod tabs;
 mod updates;
+mod watermark;
 mod windows;
 #[cfg(windows)]
 mod windows_identity;
@@ -239,6 +249,8 @@ pub struct Viewer {
     offset: Vec2,
     /// The page view's size as of the last frame.
     view_size: Vec2,
+    /// Screen-space origin used by the page renderer for the current frame.
+    page_origin: Pos2,
     /// A scroll offset to apply on the next frame.
     scroll_to: Option<Vec2>,
     page_input: String,
@@ -289,6 +301,13 @@ pub struct Viewer {
     profiles: profiles::Profiles,
     updater: updates::Updater,
     sidebar: Sidebar,
+    page_sidebar: bool,
+    views_expanded: bool,
+    zoom_expanded: bool,
+    zoom_pressed_at: Option<f64>,
+    canvas_tools: Option<CanvasTools>,
+    content_editor: page_content::ContentEditor,
+    watermark_editor: watermark::WatermarkEditor,
     /// The open files in tab order; the one in front is `None`, its state
     /// being the viewer's own. Empty when no file is open.
     tabs: Vec<Option<tabs::Parked>>,
@@ -364,6 +383,9 @@ impl Viewer {
             "dark" => egui::ThemePreference::Dark,
             _ => egui::ThemePreference::System,
         });
+        if v.settings.theme == "black" {
+            crate::app::controls::high_contrast_black(&v.ctx);
+        }
         crate::update::clean_up();
         v.recovery_queue = recovery::discover();
         #[cfg(target_os = "macos")]
@@ -432,6 +454,7 @@ impl Viewer {
     fn blank_for(ctx: egui::Context, settings: Settings, viewport: egui::ViewportId) -> Self {
         let wake = ctx.clone();
         let budgets = crate::memory::Budgets::of(settings.memory);
+        let page_sidebar = settings.sidebar;
         atelier_render::set_image_cache_budget(budgets.images);
         Self {
             recovery_queue: Vec::new(),
@@ -466,6 +489,7 @@ impl Viewer {
             benchmark_ocr_models: None,
             offset: Vec2::ZERO,
             view_size: Vec2::new(800.0, 600.0),
+            page_origin: Pos2::ZERO,
             scroll_to: None,
             page_input: String::new(),
             search_input: String::new(),
@@ -499,6 +523,13 @@ impl Viewer {
             profiles: profiles::Profiles::default(),
             updater: updates::Updater::default(),
             sidebar: Sidebar::default(),
+            page_sidebar,
+            views_expanded: false,
+            zoom_expanded: false,
+            zoom_pressed_at: None,
+            canvas_tools: None,
+            content_editor: Default::default(),
+            watermark_editor: Default::default(),
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
             reopening: HashMap::new(),
@@ -776,6 +807,9 @@ impl Viewer {
         self.open = Some(open);
         self.inspector.reset();
         self.sidebar.reset();
+        self.canvas_tools = None;
+        self.content_editor = Default::default();
+        self.compare = None;
         self.colors.reset();
         self.update_title();
         self.error = None;
@@ -1663,7 +1697,7 @@ impl Viewer {
         if self.settings.find_floating {
             self.find_bar = true;
         } else {
-            self.settings.sidebar = true;
+            self.page_sidebar = true;
             self.sidebar.find();
         }
         self.focus_search = true;
@@ -1674,6 +1708,10 @@ impl Viewer {
         if let Err(e) = self.settings.save() {
             self.error = Some(format!("Could not save the settings: {e}"));
         }
+    }
+
+    fn toggle_page_sidebar(&mut self) {
+        self.page_sidebar = !self.page_sidebar;
     }
 
     fn copy_selection(&self) {
@@ -1738,137 +1776,163 @@ impl Viewer {
             });
             return;
         }
-        let expanded = self.settings.tool_labels;
+        let expanded = self.settings.sidebar && ui.available_width() >= 550.0;
         let display = if expanded {
             ButtonDisplay::IconAndText
         } else {
             ButtonDisplay::IconOnly
         };
         egui::Panel::left("document-tools")
-            .exact_size(if expanded { 178.0 } else { 82.0 })
+            .exact_size(if expanded { 178.0 } else { 72.0 })
             .show(ui, |ui| {
-                let available = (ui.available_height() - 40.0).max(0.0);
-                egui::ScrollArea::vertical()
-                    .max_height(available)
-                    .auto_shrink(false)
-                    .show(ui, |ui| self.document_tools(ui, display));
-                ui.separator();
-                self.atelier_tools(ui, display);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.file_tools(ui, display);
+                    ui.separator();
+                    self.document_tools(ui, display);
+                    ui.separator();
+                    self.atelier_tools(ui, display);
+                    self.status_tray(ui);
+                });
             });
     }
 
-    fn document_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
-        use crate::commands::{Command, MENUS};
-        use crate::icons::Icon;
-        self.file_tools(ui, display);
-        ui.separator();
-        for (label, icon, menu) in [
-            ("Views", Icon::FitPage, "View"),
-            ("Edit", Icon::Edit, "Edit"),
-            ("Go", Icon::Right, "Go"),
-            ("Tools", Icon::Tools, "Tools"),
-        ] {
-            let entries = MENUS
-                .iter()
-                .find(|definition| definition.title == menu)
-                .unwrap()
-                .entries;
-            let button = controls::toolbar_button(ui, label, icon, display, true, false);
-            if menu == "Tools" {
-                use crate::commands::Entry::Item;
-                let mut picked = None;
-                egui::Popup::menu(&button).show(|ui| {
-                    self.menu_entries(
-                        ui,
-                        &[
-                            Item(Command::EditPdfCanvas, "Edit Document", ""),
-                            Item(Command::EditPdfLayout, "Edit PDF Layout", ""),
-                            Item(Command::EditNavigation, "Page Labels and Bookmarks…", ""),
-                            Item(Command::RedactCopy, "Secure Redaction…", ""),
-                        ],
-                        &mut picked,
-                    );
-                    ui.separator();
-                    self.menu_entries(ui, entries, &mut picked);
-                });
-                if let Some(command) = picked {
-                    self.run_command(command);
-                }
-            } else {
-                self.tool_menu(&button, entries);
-            }
-        }
-        ui.separator();
-        for (label, icon, command) in [
-            ("Find", Icon::Find, Command::Find),
-            ("Pages", Icon::Sidebar, Command::Sidebar),
-            ("Inspector", Icon::SidebarRight, Command::Inspector),
-            ("Comments", Icon::Comments, Command::Comments),
-            ("Organize", Icon::Organize, Command::Organize),
-            ("Fit width", Icon::FitWidth, Command::FitWidth),
-            ("Side by side", Icon::SideBySide, Command::SideBySide),
-            ("Draw", Icon::Edit, Command::Draw),
-        ] {
-            if controls::toolbar_button(
-                ui,
-                label,
-                icon,
-                display,
-                self.command_enabled(command),
-                self.command_checked(command),
-            )
-            .clicked()
-            {
-                self.run_command(command);
-            }
-        }
-        ui.separator();
-        self.zoom_tools(ui, display);
-        self.status_tray(ui);
-        if let Some(o) = &self.open
-            && !o.warnings.is_empty()
-            && controls::toolbar_button(
-                ui,
-                &format!("Warnings ({})", o.warnings.len()),
-                Icon::Warning,
-                display,
-                true,
-                self.show_warnings,
-            )
-            .clicked()
+    fn command_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        label: &str,
+        icon: crate::icons::Icon,
+        display: crate::settings::ButtonDisplay,
+        command: crate::commands::Command,
+    ) {
+        if controls::toolbar_button(
+            ui,
+            label,
+            icon,
+            display,
+            self.command_enabled(command),
+            self.command_checked(command),
+        )
+        .clicked()
         {
-            self.show_warnings = !self.show_warnings;
+            self.run_command(command);
+        }
+    }
+
+    fn document_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
+        use crate::commands::Command as C;
+        use crate::icons::Icon;
+        let enabled =
+            self.open.is_some() && !self.project_canvas_active() && self.redaction.is_none();
+        if controls::toolbar_button(
+            ui,
+            "Edit Document",
+            Icon::Edit,
+            display,
+            enabled,
+            self.canvas_tools == Some(CanvasTools::Edit),
+        )
+        .clicked()
+        {
+            self.toggle_canvas_tools(CanvasTools::Edit);
+        }
+        self.command_button(ui, "Watermark", Icon::Watermark, display, C::Watermark);
+        self.command_button(ui, "Redact", Icon::Redact, display, C::RedactCopy);
+        self.command_button(ui, "Forms", Icon::Forms, display, C::DetectFields);
+        if controls::toolbar_button(
+            ui,
+            "Pages & outline",
+            Icon::Sidebar,
+            display,
+            self.open.is_some(),
+            self.page_sidebar,
+        )
+        .clicked()
+        {
+            self.toggle_page_sidebar();
+        }
+        if controls::toolbar_button(
+            ui,
+            "Review",
+            Icon::Comments,
+            display,
+            enabled,
+            self.canvas_tools == Some(CanvasTools::Review),
+        )
+        .clicked()
+        {
+            self.toggle_canvas_tools(CanvasTools::Review);
+        }
+        self.command_button(
+            ui,
+            "Organize & Export",
+            Icon::Organize,
+            display,
+            C::Organize,
+        );
+    }
+
+    fn toggle_canvas_tools(&mut self, mode: CanvasTools) {
+        self.set_tool(annotate::Tool::Select);
+        self.geometry = Default::default();
+        self.close_detect();
+        self.compare = None;
+        self.canvas_tools = (self.canvas_tools != Some(mode)).then_some(mode);
+        self.content_editor = Default::default();
+        if self.canvas_tools == Some(CanvasTools::Edit) && !self.can_edit_project() {
+            self.start_content_editor();
+        }
+        if self.canvas_tools.is_some() && self.organize.grid {
+            self.toggle_page_grid();
         }
     }
 
     fn file_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
         use crate::commands::{
             Command as C,
-            Entry::{Item, Recent, Separator, Sub},
+            Entry::{Item, Recent, Sub},
         };
         use crate::icons::Icon;
         const OPEN: &[crate::commands::Entry] = &[
             Item(C::NewPdf, "New PDF", "Mod+N"),
+            Item(C::Open, "Open File…", "Mod+O"),
             Recent,
-            Sub("Convert Word to PDF", crate::commands::CONVERT),
-            Item(C::ReopenClosedTab, "Reopen Closed Tab", "Mod+Shift+T"),
-            Item(C::CloseTab, "Close Tab", "Mod+W"),
-            Item(C::ComparePdfs, "Compare with PDF…", ""),
             #[cfg(windows)]
             Item(C::ShowInExplorer, "Show in File Explorer", ""),
         ];
         const SAVE: &[crate::commands::Entry] = &[
             Item(C::SaveAs, "Save As…", "Mod+Shift+S"),
             Item(C::SaveCopy, "Save a Copy…", ""),
-            Separator,
+            Sub(
+                "Export as",
+                &[
+                    Item(C::SaveCopy, "PDF…", ""),
+                    Item(C::Organize, "Pages or Images…", ""),
+                ],
+            ),
+        ];
+        const PROTECT: &[crate::commands::Entry] = &[
             Item(C::Protect, "Protect with OpenPGP…", ""),
+            Item(C::PdfEncryption, "PDF Passwords and Permissions…", ""),
             Item(C::Sign, "Sign with Certificate…", ""),
-            Item(C::Print, "Print…", "Mod+P"),
+            Item(C::InkSignature, "Ink Signature…", ""),
+            Item(C::BackInk, "Back Ink with a Certificate…", ""),
         ];
         self.tool_split(ui, display, "Open", Icon::Open, C::Open, OPEN);
         ui.add_enabled_ui(self.command_enabled(C::Save), |ui| {
             self.tool_split(ui, display, "Save", Icon::Save, C::Save, SAVE);
         });
+        ui.add_enabled_ui(self.command_enabled(C::Print), |ui| {
+            self.tool_split(
+                ui,
+                display,
+                "Print",
+                Icon::Print,
+                C::Print,
+                &[Item(C::QuickPrint, "Quick Print", "")],
+            );
+        });
+        let protect = controls::toolbar_button(ui, "Protect", Icon::Protect, display, true, false);
+        self.tool_menu(&protect, PROTECT);
     }
 
     fn tool_split(
@@ -1889,7 +1953,7 @@ impl Viewer {
     }
 
     fn atelier_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
-        use crate::commands::{APP, MENUS};
+        use crate::commands::{APP, CONVERT, MENUS};
         let (atelier, help) = controls::split_button_with_menu_icon(
             ui,
             "Atelier",
@@ -1898,7 +1962,19 @@ impl Viewer {
             "Help",
             Some(crate::icons::Icon::Info),
         );
-        self.tool_menu(&atelier.on_hover_text("Atelier"), APP);
+        let mut picked = None;
+        egui::Popup::menu(&atelier.on_hover_text("Atelier")).show(|ui| {
+            self.menu_entries(ui, APP, &mut picked);
+            ui.separator();
+            self.menu_entries(
+                ui,
+                &[crate::commands::Entry::Sub("Convert Word to PDF", CONVERT)],
+                &mut picked,
+            );
+        });
+        if let Some(command) = picked {
+            self.run_command(command);
+        }
         let help_entries = MENUS
             .iter()
             .find(|definition| definition.title == "Help")
@@ -1936,18 +2012,8 @@ impl Viewer {
         self.go_to_page(page);
     }
 
-    fn zoom_tools(&mut self, ui: &mut egui::Ui, display: crate::settings::ButtonDisplay) {
-        use crate::commands::Command;
-        use crate::icons::Icon;
+    fn zoom_amount(&mut self, ui: &mut egui::Ui) {
         let enabled = self.open.is_some();
-        for (label, icon, command) in [
-            ("Zoom out", Icon::Minus, Command::ZoomOut),
-            ("Zoom in", Icon::Plus, Command::ZoomIn),
-        ] {
-            if controls::toolbar_button(ui, label, icon, display, enabled, false).clicked() {
-                self.run_command(command);
-            }
-        }
         let centre = self.view_size / 2.0;
 
         let zoom = ui
@@ -2303,6 +2369,7 @@ impl Viewer {
         area.show_viewport(ui, |ui, viewport| {
             self.offset = viewport.min.to_vec2();
             let (rect, response) = ui.allocate_exact_size(content, Sense::click_and_drag());
+            self.page_origin = rect.min;
             self.draw_pages(ui, rect.min, viewport);
             if self.redaction.is_some() {
                 self.pointer(ui, &response, rect.min);
@@ -2398,7 +2465,7 @@ impl Viewer {
             0.0,
             ui.visuals().panel_fill,
         );
-        let print_page = self.print_preview_page();
+        let mut print_pages = self.print_preview_pages();
         let Some(o) = &mut self.open else { return };
         o.tiles.next_frame();
         let zoom = o.layout.zoom();
@@ -2642,14 +2709,14 @@ impl Viewer {
             }
         }
         // Page pictures for the sidebar and the print preview.
-        let preview = print_page.filter(|p| !o.thumbs.contains_key(p) || o.thumb_stale.contains(p));
-        if self.settings.sidebar || preview.is_some() {
-            let sidebar = if self.settings.sidebar {
+        print_pages.retain(|p| !o.thumbs.contains_key(p) || o.thumb_stale.contains(p));
+        if self.page_sidebar || !print_pages.is_empty() {
+            let sidebar = if self.page_sidebar {
                 &self.sidebar.wanted[..]
             } else {
                 &[]
             };
-            for &page in preview.iter().chain(sidebar) {
+            for &page in print_pages.iter().chain(sidebar) {
                 if let Some(g) = o.layout.geom(page) {
                     jobs.push(Job::Thumb {
                         doc: o.doc.clone(),
@@ -2720,6 +2787,9 @@ impl Viewer {
         if self.redaction_pointer(ui, response, to_layout)
             || self.detect_pointer(ui, response, origin)
         {
+            return;
+        }
+        if self.content_editor_pointer(ui, response, origin) {
             return;
         }
         if self.box_pointer(ui, response, origin) || self.annot_pointer(ui, response, at) {
@@ -2882,26 +2952,19 @@ impl Viewer {
         let _ = (frame, title_bar);
         self.organize_window(&ctx);
         self.scan_cleanup_window(&ctx);
-        self.compare_window(&ctx);
         self.navigation_window(&ctx);
         self.update_tick(&ctx);
         self.redaction_bar(ui);
         self.tool_bar(ui);
         self.geometry_bar(ui);
-        self.fields_bar(ui);
         self.safety_notice(ui);
         self.tools_sidebar(ui);
         if !self.project_canvas_active() {
-            if self.settings.sidebar {
-                self.sidebar_panel(ui);
-            }
-            if self.inspector.open {
-                self.inspector_panel(ui);
-            }
-            self.comments_panel(ui);
+            self.views_sidebar(ui);
+            self.sidebar_panel(ui);
         }
         let pages = egui::CentralPanel::no_frame().show(ui, |ui| {
-            if self.project_canvas(ui) {
+            if self.compare_canvas(ui) || self.project_canvas(ui) {
                 return;
             }
             if self.organize.grid {
@@ -2913,8 +2976,12 @@ impl Viewer {
                 self.page_view(ui);
             }
         });
-        if !self.project_canvas_active() {
+        if !self.project_canvas_active() && self.compare.is_none() {
             self.find_bar_ui(&ctx, pages.response.rect);
+            if self.open.is_some() && !self.organize.grid && self.redaction.is_none() {
+                self.canvas_overlays(&ctx, pages.response.rect);
+                self.watermark_overlay(ui, self.page_origin);
+            }
         }
         self.toasts(&ctx);
         if self.show_warnings {
@@ -2930,6 +2997,8 @@ impl Viewer {
         self.download_progress(&ctx);
         self.pad_window(&ctx);
         self.annotation_box_window(&ctx);
+        self.content_edit_window(&ctx);
+        self.watermark_window(&ctx);
         self.geometry_text_window(&ctx);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);

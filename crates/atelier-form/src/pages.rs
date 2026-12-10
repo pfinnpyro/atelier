@@ -3,8 +3,130 @@
 //! changes; pages copied in bring every object they use, renumbered.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use atelier_syntax::{Dict, Document, Name, ObjRef, Object, Page, Result, Stream, Update};
+
+/// Applies positioned single-page drawings to matching displayed pages, then appends a manifest.
+pub fn apply_review(
+    doc: &Arc<Document>,
+    drawings: &[(usize, Document)],
+    manifest: Option<Arc<Document>>,
+) -> Result<Arc<Document>> {
+    doc.signature_write_policy().check(true)?;
+    if let Some(manifest) = &manifest {
+        if manifest.is_encrypted() {
+            return Err(atelier_syntax::Error::Password);
+        }
+        manifest.signature_write_policy().check(true)?;
+    }
+    let mut update = doc.update();
+    for (index, drawing) in drawings {
+        let page = doc.pages()?.get(*index).ok_or_else(|| {
+            atelier_syntax::Error::Structure("review page is out of range".into())
+        })?;
+        overlay(&mut update, page, drawing)?;
+    }
+    let edited = if update.is_empty() {
+        doc.clone()
+    } else {
+        Arc::new(doc.reopen(update.to_bytes()?)?)
+    };
+    if let Some(manifest) = manifest {
+        let mut session = crate::Session::new(edited);
+        session.insert_file(manifest, usize::MAX)?;
+        Ok(session.build()?.doc)
+    } else {
+        Ok(edited)
+    }
+}
+
+fn overlay(update: &mut Update<'_>, page: &Page, drawing: &Document) -> Result<()> {
+    let error = |message: &str| atelier_syntax::Error::Structure(message.into());
+    let [source] = drawing.pages()? else {
+        return Err(error("review drawing must have one page"));
+    };
+    let bounds = page.crop_box;
+    let (w, h) = if page.rotate % 180 == 90 {
+        (bounds.height(), bounds.width())
+    } else {
+        (bounds.width(), bounds.height())
+    };
+    if (w - source.crop_box.width()).abs() > 0.01 || (h - source.crop_box.height()).abs() > 0.01 {
+        return Err(error("review drawing size differs from the displayed page"));
+    }
+    let reference = page
+        .obj_ref
+        .ok_or_else(|| error("review requires an indirect page"))?;
+    let Object::Dict(mut dict) = update.get(reference)? else {
+        return Err(error("invalid page dictionary"));
+    };
+    let mut resources = match update.resolve(dict.get(b"Resources").unwrap_or(&Object::Null))? {
+        Object::Dict(resources) => resources,
+        _ => page.resources.clone(),
+    };
+    let mut xobjects = match update.resolve(resources.get(b"XObject").unwrap_or(&Object::Null))? {
+        Object::Dict(xobjects) => xobjects,
+        _ => Dict::new(),
+    };
+    let mut copier = Copier::new(drawing, &[0]);
+    let imported = copier.convert_dict(update, &source.resources, 0);
+    copier.drain(update)?;
+
+    let mut form = Dict::new();
+    form.insert("Type", Object::Name(Name::from("XObject")));
+    form.insert("Subtype", Object::Name(Name::from("Form")));
+    form.insert(
+        "BBox",
+        Object::Array([0.0, 0.0, w, h].map(Object::Real).to_vec()),
+    );
+    form.insert("Resources", Object::Dict(imported));
+    let form = update.add(Object::Stream(Stream {
+        dict: form,
+        data: source.contents(drawing)?.into(),
+    }));
+    let name = (0..)
+        .map(|n| format!("AtelierReview{n}"))
+        .find(|n| !xobjects.contains_key(n.as_bytes()))
+        .unwrap();
+    xobjects.insert(name.as_str(), Object::Reference(form));
+    resources.insert("XObject", Object::Dict(xobjects));
+    dict.insert("Resources", Object::Dict(resources));
+
+    let transform = match page.rotate {
+        90 => [0.0, 1.0, -1.0, 0.0, bounds.x1, bounds.y0],
+        180 => [-1.0, 0.0, 0.0, -1.0, bounds.x1, bounds.y1],
+        270 => [0.0, -1.0, 1.0, 0.0, bounds.x0, bounds.y1],
+        _ => [1.0, 0.0, 0.0, 1.0, bounds.x0, bounds.y0],
+    };
+    let number = |n: f64| format!("{n:.8}");
+    let operands = transform.map(number).join(" ");
+    let begin = update.add(Object::Stream(Stream {
+        dict: Dict::new(),
+        data: (&b"q\n"[..]).into(),
+    }));
+    let end = update.add(Object::Stream(Stream {
+        dict: Dict::new(),
+        data: format!("\nQ\nq {operands} cm /{name} Do Q\n")
+            .into_bytes()
+            .into(),
+    }));
+    let original = dict.get(b"Contents").cloned().unwrap_or_default();
+    let mut contents = vec![Object::Reference(begin)];
+    match update.resolve(&original)? {
+        Object::Null => {}
+        Object::Array(items) => contents.extend(items),
+        Object::Stream(_) if original.as_reference().is_some() => contents.push(original),
+        Object::Stream(stream) => {
+            contents.push(Object::Reference(update.add(Object::Stream(stream))))
+        }
+        _ => return Err(error("invalid original page contents")),
+    }
+    contents.push(Object::Reference(end));
+    dict.insert("Contents", Object::Array(contents));
+    update.set(reference, Object::Dict(dict));
+    Ok(())
+}
 
 /// Where a page of the edited document comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -102,6 +224,13 @@ impl<'a> Copier<'a> {
         Ok(())
     }
 
+    /// Copies the resources of a generated tile without importing its page.
+    pub fn resources(&mut self, update: &mut Update, page: &Page) -> Result<Dict> {
+        let resources = self.convert_dict(update, &page.resources, 0);
+        self.drain(update)?;
+        Ok(resources)
+    }
+
     /// Copies a page as a child of `parent`, with the attributes it
     /// inherits written onto it. Returns the new page's reference.
     pub fn page(&mut self, update: &mut Update, page: &Page, parent: ObjRef) -> Result<ObjRef> {
@@ -112,9 +241,25 @@ impl<'a> Copier<'a> {
         };
         // The queued copy of the page itself is replaced below.
         self.queue.retain(|(_, t)| *t != target);
-        let mut dict = self.convert_dict(update, &page.dict, 0);
+        let mut source = page.dict.clone();
+        for key in [
+            b"Parent".as_slice(),
+            b"MediaBox",
+            b"CropBox",
+            b"Rotate",
+            b"Resources",
+        ] {
+            source.remove(key);
+        }
+        let mut dict = self.convert_dict(update, &source, 0);
         dict.insert("Parent", Object::Reference(parent));
-        inherit(&mut dict, page);
+        // Imported pages must not pick up a crop or rotation from the target page tree.
+        dict.insert("MediaBox", rect_object(&page.media_box));
+        dict.insert(
+            "CropBox",
+            rect_object(&page.declared_crop_box.unwrap_or(page.media_box)),
+        );
+        dict.insert("Rotate", Object::Integer(page.raw_rotate));
         let resources = self.convert_dict(update, &page.resources, 0);
         dict.insert("Resources", Object::Dict(resources));
         update.set(target, Object::Dict(dict));
@@ -126,25 +271,21 @@ impl<'a> Copier<'a> {
 /// Writes what a page inherits from the page tree onto the page itself,
 /// so it keeps its look when it moves to a new parent.
 pub(crate) fn inherit(dict: &mut Dict, page: &Page) {
-    let rect = |r: &atelier_syntax::Rect| {
-        Object::Array(vec![
-            Object::Real(r.x0),
-            Object::Real(r.y0),
-            Object::Real(r.x1),
-            Object::Real(r.y1),
-        ])
-    };
     if dict.get(b"MediaBox").is_none() {
-        dict.insert("MediaBox", rect(&page.media_box));
+        dict.insert("MediaBox", rect_object(&page.media_box));
     }
     if dict.get(b"CropBox").is_none()
         && let Some(crop) = &page.declared_crop_box
     {
-        dict.insert("CropBox", rect(crop));
+        dict.insert("CropBox", rect_object(crop));
     }
     if dict.get(b"Rotate").is_none() && page.raw_rotate != 0 {
         dict.insert("Rotate", Object::Integer(page.raw_rotate));
     }
+}
+
+fn rect_object(r: &atelier_syntax::Rect) -> Object {
+    Object::Array([r.x0, r.y0, r.x1, r.y1].map(Object::Real).to_vec())
 }
 
 /// The catalog's page tree root.

@@ -196,6 +196,8 @@ impl Viewer {
         self.organize = Default::default();
         self.scan_cleanup = None;
         self.compare = None;
+        self.canvas_tools = None;
+        self.content_editor = Default::default();
         self.redaction = None;
         self.navigation = None;
         self.selecting = false;
@@ -557,7 +559,7 @@ impl Viewer {
         let bar = egui::Panel::top("tabs").show(ui, |ui| {
             ui.spacing_mut().interact_size.y = super::controls::HEIGHT;
             chrome.show(ui, |ui, _| {
-                let label = if self.settings.tool_labels {
+                let label = if self.settings.sidebar {
                     "Collapse tools sidebar"
                 } else {
                     "Expand tools sidebar"
@@ -566,14 +568,20 @@ impl Viewer {
                     .add(
                         crate::icons::Icon::Sidebar
                             .button()
-                            .selected(self.settings.tool_labels),
+                            .selected(self.settings.sidebar),
                     )
                     .on_hover_text(label);
                 toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
                 if toggle.clicked() {
-                    self.settings.tool_labels = !self.settings.tool_labels;
-                    if let Err(error) = self.settings.save() {
-                        self.error = Some(format!("Could not save the settings: {error}"));
+                    self.toggle_sidebar();
+                }
+                use crate::{commands::Command, icons::Icon};
+                for (label, icon, command) in [
+                    ("Undo", Icon::Undo, Command::Undo),
+                    ("Redo", Icon::Redo, Command::Redo),
+                ] {
+                    if crate::icons::button(ui, icon, label).clicked() {
+                        self.run_command(command);
                     }
                 }
                 ui.separator();

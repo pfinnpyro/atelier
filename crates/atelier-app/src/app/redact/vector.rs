@@ -485,6 +485,17 @@ q /OriginalTransparency gs /OriginalPalette cs 1 scn 20 80 120 50 re f Q
     }
 
     #[test]
+    fn vector_redaction_allows_graphics_state_changes_during_path_construction() {
+        let input = source(
+            b"0 0 200 200 re W n
+20 20 m 180 20 l 2 w 0 0 1 RG S
+0 g BT /Helv 12 Tf 14 100 Td (Public) Tj ET",
+        );
+        let mark = egui::Rect::from_min_max(egui::pos2(0.4, 0.4), egui::pos2(0.6, 0.6));
+        vector_copy(&input, &Marks::from([(0, vec![mark])])).unwrap();
+    }
+
+    #[test]
     fn embedded_font_redaction_rebuilds_only_retained_glyphs_and_mappings() {
         const FONT_MARKER: &[u8] = b"private-in-original-font-file";
         const CMAP_MARKER: &[u8] = b"private-in-original-unicode-map";

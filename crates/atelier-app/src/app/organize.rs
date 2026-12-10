@@ -1850,10 +1850,10 @@ mod tests {
         let selected: Vec<_> = viewer.organize.selected.iter().copied().collect();
         viewer.print_pages(&selected);
         assert!(viewer.print.open);
-        assert_eq!(viewer.print_preview_page(), Some(0));
+        assert_eq!(viewer.print_preview_pages().first().copied(), Some(0));
         viewer.print.open = false;
         viewer.print_pages(&[1, 2]);
-        assert_eq!(viewer.print_preview_page(), Some(1));
+        assert_eq!(viewer.print_preview_pages().first().copied(), Some(1));
     }
 
     #[test]

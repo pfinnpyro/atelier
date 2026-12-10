@@ -15,7 +15,6 @@ pub struct Settings {
     pub review_author: String,
     pub certify_ink: bool,
     pub theme: String,
-    pub tool_labels: bool,
     /// Files open at Fit page (true) or Fit width.
     pub fit_page: bool,
     /// Turn sideways and upside-down pages upright when a file opens.
@@ -50,13 +49,12 @@ impl Default for Settings {
             review_author: "Reviewer".into(),
             certify_ink: false,
             theme: "system".into(),
-            tool_labels: false,
             fit_page: true,
             orient_on_open: true,
             ocr: true,
             ocr_save: true,
             ocr_workers: 0,
-            sidebar: true,
+            sidebar: false,
             restore_workspace: false,
             check_updates: true,
             // Someone running a preview build has chosen previews.
@@ -120,6 +118,7 @@ impl Settings {
                     s.theme = match value.trim() {
                         "light" => "light",
                         "dark" => "dark",
+                        "black" => "black",
                         _ => "system",
                     }
                     .into()
@@ -138,7 +137,6 @@ impl Settings {
                 "memory" => s.memory = crate::memory::MemoryUse::parse(value),
                 "find" => s.find_floating = value.trim() != "sidebar",
                 "shortcut-glyphs" => s.shortcut_glyphs = on,
-                "tool-labels" => s.tool_labels = on,
                 "check-mark" => {
                     s.check_mark = atelier_form::CheckMark::parse(value).unwrap_or_default();
                 }
@@ -176,7 +174,6 @@ impl Settings {
             if self.find_floating { "bar" } else { "sidebar" }
         ));
         text.push_str(&format!("shortcut-glyphs = {}\n", self.shortcut_glyphs));
-        text.push_str(&format!("tool-labels = {}\n", self.tool_labels));
         text
     }
 
@@ -201,7 +198,6 @@ mod tests {
             review_author: "Ada Lovelace".into(),
             certify_ink: true,
             theme: "light".into(),
-            tool_labels: true,
             fit_page: false,
             orient_on_open: false,
             ocr: true,

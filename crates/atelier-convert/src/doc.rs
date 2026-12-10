@@ -181,6 +181,7 @@ fn brc80(v: &[u8]) -> Option<Option<Border>> {
         return Some(None);
     }
     Some((kind != 0).then(|| Border {
+        style: BorderStyle::Solid,
         width: (f64::from(w) / 8.0).clamp(0.25, 12.0),
         color: ico(color).unwrap_or_default(),
         space: f64::from(space & 31),
@@ -190,6 +191,7 @@ fn brc80(v: &[u8]) -> Option<Option<Border>> {
 fn brc(v: &[u8]) -> Option<Option<Border>> {
     let (w, kind) = (*v.get(4)?, *v.get(5)?);
     Some((kind != 0 && kind != 0xff).then(|| Border {
+        style: BorderStyle::Solid,
         width: (f64::from(w) / 8.0).clamp(0.25, 12.0),
         color: colorref(v).unwrap_or_default(),
         space: f64::from(v.get(6).copied().unwrap_or(0) & 31),

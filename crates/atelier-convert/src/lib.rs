@@ -5,9 +5,12 @@
 //! PDF. No other program is run, macros are never looked at, and nothing a
 //! document links to is opened.
 
+mod canvas;
 mod chart;
+mod composition;
 mod doc;
 mod docx;
+mod drawing;
 mod fonts;
 mod image;
 mod layout;
@@ -24,7 +27,16 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub use report::{Report, measure_text, png_pdf, png_pdf_on_page, report_pdf};
+pub use drawing::{Drawing, ReviewPage, drawing_pdf, review_drawings};
+
+pub use composition::{
+    Composition, Watermark, WatermarkBounds, compose_pdf, watermark_content_size, watermark_tile,
+};
+
+pub use report::{
+    Report, measure_text, measure_text_styled, png_pdf, png_pdf_on_page, png_pdf_with_title,
+    report_pdf,
+};
 
 /// The extensions taken as Word documents.
 pub const WORD_EXTENSIONS: &[&str] = &["docx", "doc", "docm", "dotx", "dotm", "dot", "rtf", "odt"];

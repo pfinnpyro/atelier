@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use atelier_render::PageText;
+use atelier_render::{PageContentEdit, PageText};
 use atelier_syntax::{Dict, Document, Name, ObjRef, Object, Page, PdfString, Result, Update};
 
 use crate::pages::{self, Copier, PageSlot};
@@ -50,6 +50,7 @@ pub struct Session {
     /// Invisible text to add over scanned pages (what OCR read).
     /// Saved with the file but not counted as an unsaved change.
     layers: BTreeMap<PageSlot, Arc<PageText>>,
+    contents: BTreeMap<PageSlot, (Arc<[u8]>, Option<Name>)>,
     /// Annotations added, oldest first, with their page.
     annots: Vec<(PageSlot, NewAnnot)>,
     review_edits: BTreeMap<(PageSlot, usize), crate::Review>,
@@ -102,6 +103,7 @@ impl Session {
             rotations: BTreeMap::new(),
             quiet: BTreeMap::new(),
             layers: BTreeMap::new(),
+            contents: BTreeMap::new(),
             annots: Vec::new(),
             review_edits: BTreeMap::new(),
             removed_annots: BTreeSet::new(),
@@ -689,6 +691,7 @@ impl Session {
         self.rotations.retain(|s, _| kept.contains(s));
         self.quiet.retain(|s, _| kept.contains(s));
         self.layers.retain(|s, _| kept.contains(s));
+        self.contents.retain(|s, _| kept.contains(s));
         self.annots.retain(|(s, _)| kept.contains(s));
         self.review_edits.retain(|(slot, _), _| kept.contains(slot));
         self.removed_annots.retain(|(slot, _)| kept.contains(slot));
@@ -731,6 +734,7 @@ impl Session {
     pub fn is_dirty(&self) -> bool {
         !self.edits.is_empty()
             || self.metadata.is_some()
+            || !self.contents.is_empty()
             || self.navigation.changed()
             || self.rotations != self.quiet
             || self.pages_changed()
@@ -744,6 +748,28 @@ impl Session {
             || !self.marks.is_empty()
             || self.document_mark_changed()
             || self.history.dirty
+    }
+
+    /// Installs an edit to the visible page content, in the current page order.
+    pub fn replace_page_content(
+        &mut self,
+        page: usize,
+        edit: PageContentEdit,
+        before: String,
+        after: String,
+    ) -> Result<()> {
+        self.base.signature_write_policy().check(false)?;
+        let slot = *self.order.get(page).ok_or_else(|| {
+            atelier_syntax::Error::Structure("The page is no longer available".into())
+        })?;
+        // A later edit can use the fallback already installed by an earlier
+        // edit. Keep its resource when rebuilding from the session base.
+        let font = edit
+            .fallback_font
+            .or_else(|| self.contents.get(&slot).and_then(|(_, font)| font.clone()));
+        self.contents.insert(slot, (edit.content.into(), font));
+        self.touch("Page content".into(), before, after, Some(page));
+        Ok(())
     }
 
     /// Updates text entries in the document information dictionary.
@@ -812,6 +838,7 @@ impl Session {
             && self.metadata.is_none()
             && self.rotations.is_empty()
             && self.layers.is_empty()
+            && self.contents.is_empty()
             && self.annots.is_empty()
             && self.review_edits.is_empty()
             && self.removed_annots.is_empty()
@@ -949,11 +976,64 @@ impl Session {
                 crate::annots::add(&mut update, page_ref, a, n)?;
             }
         }
+        for (slot, (content, fallback)) in &self.contents {
+            let Some(&page_ref) = refs.get(slot) else {
+                return Err(atelier_syntax::Error::Structure(
+                    "The edited page has no writable object".into(),
+                ));
+            };
+            let Object::Dict(mut page) = update.get(page_ref)? else {
+                return Err(atelier_syntax::Error::Structure(
+                    "The edited page dictionary is unavailable".into(),
+                ));
+            };
+            let stream = update.add(Object::Stream(atelier_syntax::Stream {
+                dict: Dict::new(),
+                data: content.clone(),
+            }));
+            page.insert("Contents", Object::Reference(stream));
+            if let Some(key) = fallback {
+                let mut resources = match page.get(b"Resources") {
+                    Some(entry) => match update.resolve(entry)? {
+                        Object::Dict(dict) => dict,
+                        _ => {
+                            return Err(atelier_syntax::Error::Structure(
+                                "Invalid page resources".into(),
+                            ));
+                        }
+                    },
+                    None => self
+                        .page(*slot)
+                        .map(|page| page.resources.clone())
+                        .unwrap_or_default(),
+                };
+                let mut fonts = match resources.get(b"Font") {
+                    Some(entry) => match update.resolve(entry)? {
+                        Object::Dict(dict) => dict,
+                        Object::Null => Dict::new(),
+                        _ => {
+                            return Err(atelier_syntax::Error::Structure(
+                                "Invalid page font resources".into(),
+                            ));
+                        }
+                    },
+                    None => Dict::new(),
+                };
+                fonts.insert(
+                    key.clone(),
+                    Object::Dict(PageContentEdit::fallback_dictionary()),
+                );
+                resources.insert("Font", Object::Dict(fonts));
+                page.insert("Resources", Object::Dict(resources));
+            }
+            update.set(page_ref, Object::Dict(page));
+        }
         if !self.layers.is_empty() {
             let empty = Dict::new();
             let layers: Vec<(ObjRef, &Dict, &PageText)> = self
                 .layers
                 .iter()
+                .filter(|(slot, _)| !self.contents.contains_key(slot))
                 .filter_map(|(slot, t)| {
                     let r = *refs.get(slot)?;
                     let resources = self.page(*slot).map_or(&empty, |p| &p.resources);
@@ -1147,6 +1227,7 @@ impl Session {
         self.rotations.clear();
         self.quiet.clear();
         self.layers.clear();
+        self.contents.clear();
         self.annots.clear();
         self.review_edits.clear();
         self.removed_annots.clear();

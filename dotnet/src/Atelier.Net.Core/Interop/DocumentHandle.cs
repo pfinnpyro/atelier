@@ -36,7 +36,7 @@ internal sealed unsafe class DocumentHandle : SafeHandle
 
     internal readonly ref struct Lease
     {
-        private readonly DocumentHandle _owner;
+        private readonly DocumentHandle? _owner;
 
         internal Lease(DocumentHandle owner, AtelierDocument* ptr)
         {
@@ -46,6 +46,6 @@ internal sealed unsafe class DocumentHandle : SafeHandle
 
         public AtelierDocument* Ptr { get; }
 
-        public void Dispose() => _owner.DangerousRelease();
+        public void Dispose() => _owner?.DangerousRelease();
     }
 }

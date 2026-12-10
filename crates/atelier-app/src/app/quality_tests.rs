@@ -801,26 +801,19 @@ fn toolbar_controls_fit_without_overlap_in_narrow_scaled_windows() {
         "Open options",
         "Save",
         "Save options",
-        "Views",
-        "Edit",
-        "Go",
-        "Tools",
-        "Find",
-        "Pages",
-        "Inspector",
-        "Comments",
-        "Organize",
-        "Draw",
-        "Fit width",
-        "Side by side",
-        "Zoom in",
-        "Zoom out",
-        "Zoom field",
+        "Print",
+        "Print options",
+        "Protect",
+        "Edit Document",
+        "Redact",
+        "Forms",
+        "Review",
+        "Organize & Export",
         "Atelier",
         "Help",
     ];
     for expanded in [false, true] {
-        viewer.settings.tool_labels = expanded;
+        viewer.settings.sidebar = expanded;
         for chrome in [
             ToolbarChrome::Windows,
             ToolbarChrome::Mac {
@@ -860,7 +853,22 @@ fn toolbar_controls_fit_without_overlap_in_narrow_scaled_windows() {
                     "Expand tools sidebar"
                 };
                 let mut expected = sidebar_controls.to_vec();
-                expected.extend([label, "New tab"]);
+                expected.extend([label, "Undo", "Redo", "New tab"]);
+                if !expanded {
+                    for name in [
+                        "Protect",
+                        "Edit Document",
+                        "Redact",
+                        "Forms",
+                        "Review",
+                        "Organize & Export",
+                    ] {
+                        assert_eq!(
+                            bounds[name].width(),
+                            bounds["Open options"].right() - bounds["Open"].left()
+                        );
+                    }
+                }
                 if width >= 800.0 {
                     assert!(bounds[label].right() <= bounds["First.pdf"].left());
                     assert!(bounds["Second.pdf"].right() <= bounds["New tab"].left());
@@ -963,8 +971,8 @@ fn sidebar_menus_open_from_their_own_controls() {
     for (button, entry) in [
         ("Open options", "Open Recent"),
         ("Save options", "Save As…"),
-        ("Views", "Highlight Form Fields"),
-        ("Tools", "Secure Redaction…"),
+        ("Print options", "Quick Print"),
+        ("Protect", "Protect with OpenPGP…"),
         ("Atelier", "About Atelier"),
         ("Help", "Release Notes"),
     ] {

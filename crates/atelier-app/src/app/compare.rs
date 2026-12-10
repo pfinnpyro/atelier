@@ -277,6 +277,7 @@ impl Viewer {
             self.error = Some(format!("Could not start the comparison: {error}"));
             return;
         }
+        self.canvas_tools = Some(super::CanvasTools::Review);
         self.compare = Some(Comparison {
             names,
             pages: [self.current_page(), 0],
@@ -294,14 +295,18 @@ impl Viewer {
         });
     }
 
-    pub(super) fn compare_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn compare_canvas(&mut self, ui: &mut egui::Ui) -> bool {
         let Some(comparison) = &mut self.compare else {
-            return;
+            return false;
         };
-        comparison.poll(ctx);
-        let mut open = true;
-        let width = ctx.content_rect().width().clamp(360.0, 1050.0);
-        egui::Window::new("Compare PDFs").open(&mut open).default_width(width * 0.9).show(ctx, |ui| {
+        comparison.poll(ui.ctx());
+        let mut close = false;
+        let preview_height = (ui.available_height() * 0.68).max(40.0);
+        egui::Frame::central_panel(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Compare PDFs");
+                close = ui.button("Back to Review").clicked();
+            });
             if comparison.counts == [0; 2] {
                 if let Some(error) = &comparison.error { ui.label(error); }
                 else { ui.spinner(); ui.label("Opening comparison PDF…"); }
@@ -344,7 +349,7 @@ impl Viewer {
             let width = ui.available_width().min(1000.0) * comparison.zoom;
             let columns = if comparison.overlay { 1.0 } else { 2.0 };
             let column = (width / columns - 6.0).max(120.0);
-            egui::ScrollArea::both().max_height(ctx.content_rect().height() * 0.62).show(ui, |ui| {
+            egui::ScrollArea::both().max_height(preview_height).show(ui, |ui| {
                 let sizes = pair.images.each_ref().map(|image| image.size_vec2() * (column / image.size_vec2().max_elem()));
                 if comparison.overlay {
                     let size = sizes[0].max(sizes[1]);
@@ -374,9 +379,10 @@ impl Viewer {
                 if !pair.added.is_empty() { ui.label(format!("Only on the right: {}", pair.added.join(" "))); }
             });
         });
-        if !open {
+        if close {
             self.compare = None;
         }
+        true
     }
 }
 

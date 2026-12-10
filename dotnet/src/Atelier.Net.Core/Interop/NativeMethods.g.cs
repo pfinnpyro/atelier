@@ -113,7 +113,7 @@ namespace Atelier.Interop
         internal static extern AtelierStatus atelier_document_export(AtelierDocument* doc, int mode, byte* user, nuint user_len, byte* owner, nuint owner_len, int permissions, AtelierBytes* @out);
 
         /// <summary>
-        ///  Converts Word-family input (0), report JSON (1), or a PNG page (2).
+        ///  Converts Word-family input (0), report JSON (1), a PNG page (2), or composition JSON (3).
         ///  On success, PDF and UTF-8 JSON warnings are separately owned buffers.
         ///
         ///  # Safety
@@ -132,6 +132,33 @@ namespace Atelier.Interop
         internal static extern AtelierStatus atelier_convert_positioned_png(byte* data, nuint len, double width, double height, AtelierClip placement, AtelierBytes* @out);
 
         /// <summary>
+        ///  Converts a positioned PNG and sets its PDF title.
+        ///
+        ///  # Safety
+        ///  Inputs are readable for their lengths. Output is null or writable.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_convert_titled_png", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_convert_titled_png(byte* data, nuint len, double width, double height, AtelierClip placement, byte* title, nuint title_len, AtelierBytes* @out);
+
+        /// <summary>
+        ///  Creates one positioned drawing page from UTF-8 JSON.
+        ///
+        ///  # Safety
+        ///  Input is readable for its length. Output is null or writable.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_draw_pdf", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_draw_pdf(byte* data, nuint len, AtelierBytes* @out);
+
+        /// <summary>
+        ///  Applies positioned review drawings and an optional manifest, returning a new document.
+        ///
+        ///  # Safety
+        ///  Handles are live or null. Input is readable for its length. Output is null or writable.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_apply_review", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_apply_review(AtelierDocument* doc, byte* data, nuint len, AtelierDocument* manifest, AtelierDocument** @out);
+
+        /// <summary>
         ///  Measures an unwrapped line using the report font resolver.
         ///
         ///  # Safety
@@ -139,6 +166,27 @@ namespace Atelier.Interop
         /// </summary>
         [DllImport(__DllName, EntryPoint = "atelier_measure_text", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern AtelierStatus atelier_measure_text(byte* text, nuint text_len, byte* font, nuint font_len, double size, double* advance, AtelierBytes* warnings);
+
+        /// <summary>
+        ///  Measures an unwrapped line like [`atelier_measure_text`], in the face `style` selects:
+        ///  bit 0 bold, bit 1 italic. Other bits must be clear.
+        ///
+        ///  # Safety
+        ///  Inputs are readable for their lengths; the distinct outputs are null or writable.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_measure_text_styled", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_measure_text_styled(byte* text, nuint text_len, byte* font, nuint font_len, double size, uint style, double* advance, AtelierBytes* warnings);
+
+        /// <summary>
+        ///  Extracts a page's visible and invisible text as JSON: the plain text and its lines, each
+        ///  with its first glyph's left edge and baseline, its width, font size and font, in
+        ///  unrotated PDF points. Lines follow content order.
+        ///
+        ///  # Safety
+        ///  `doc` is null or live and `out` is null or writable.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_page_text", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_page_text(AtelierDocument* doc, uint index, AtelierBytes* @out);
 
         /// <summary>
         ///  Reports inherited geometry as well as effective clipping and rotation.
@@ -158,6 +206,14 @@ namespace Atelier.Interop
         /// </summary>
         [DllImport(__DllName, EntryPoint = "atelier_document_review_stamp", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern AtelierStatus atelier_document_review_stamp(AtelierDocument* doc, uint index, AtelierClip bounds, uint rgb, byte* text, nuint len, AtelierDocument** @out);
+
+        /// <summary>
+        ///  Applies a watermark to selected pages or to the entire document.
+        ///  # Safety
+        ///  `doc` is live or null, input is readable for `len`, and `out` is writable or null.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_document_watermark", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_document_watermark(AtelierDocument* doc, byte* request, nuint len, AtelierDocument** @out);
 
         /// <summary>
         ///  Draws a clipped polyline (positive stroke width) or a filled polygon (zero width).
@@ -236,6 +292,16 @@ namespace Atelier.Interop
         /// </summary>
         [DllImport(__DllName, EntryPoint = "atelier_render_page", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern AtelierStatus atelier_render_page(AtelierDocument* doc, uint index, double scale, uint background, int format, byte* buf, nuint stride, nuint buf_len);
+
+        /// <summary>
+        ///  Renders a visible page as PNG at `scale` pixels per point, against a straight ARGB background.
+        ///  Free successful output with [`atelier_bytes_free`].
+        ///
+        ///  # Safety
+        ///  `doc` is null or a live handle; `out` is null or writable for one result.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_render_page_png", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_render_page_png(AtelierDocument* doc, uint index, double scale, uint background, AtelierBytes* @out);
 
 
     }

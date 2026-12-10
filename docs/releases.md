@@ -1,5 +1,12 @@
 # Releases and GitHub updates
 
+## Stable release: 1.3.0
+
+The stable tag `v1.3.0` builds Atelier **1.3.0**. See the
+[1.3.0 release notes](release-notes-1.3.0.md) and the earlier
+[1.3.0 beta 2 notes](release-notes-1.3.0-beta.2.md) for the complete change
+list.
+
 ## Preview release 1.3.0-beta.2
 
 The preview tagged `v1.3.0-beta.2` adds Atelier's own Word to PDF conversion.
@@ -248,7 +255,7 @@ draft first; published releases and their assets must remain immutable.
 
 | Channel | Version/tag | GitHub status | Audience |
 | --- | --- | --- | --- |
-| Stable | `1.2.2` / `v1.2.2` | Published release | Default |
+| Stable | `1.3.0` / `v1.3.0` | Published release | Default |
 | Preview | Version/tag with a prerelease suffix | Pre-release | Opt-in testers |
 
 The in-app setting already persists Stable or Preview. Stable selects newer

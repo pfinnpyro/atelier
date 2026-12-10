@@ -182,6 +182,7 @@ fn side(b: Option<&Node>, r: &Reader) -> Option<Option<Border>> {
     }
     let eighths: f64 = b.attr("sz").and_then(|s| s.parse().ok()).unwrap_or(4.0);
     Some(Some(Border {
+        style: BorderStyle::Solid,
         width: (eighths / 8.0).clamp(0.25, 12.0),
         color: r.color(b, "color", "themeColor").unwrap_or_default(),
         space: b
@@ -1234,6 +1235,7 @@ impl<'a> Reader<'a> {
                 exact: h.and_then(|h| h.attr("hRule")) == Some("exact"),
                 header: flag("tblHeader"),
                 whole: flag("cantSplit"),
+                keep_with: 0,
                 cells: Vec::new(),
             };
             let mut cells = Vec::new();
@@ -1353,6 +1355,7 @@ impl<'a> Reader<'a> {
                 let blocks = self.blocks(c)?;
                 self.table_props = saved;
                 row.cells.push(Cell {
+                    diagonals: [None, None],
                     blocks,
                     span,
                     merge,

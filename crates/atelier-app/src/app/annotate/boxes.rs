@@ -337,6 +337,19 @@ impl Viewer {
     }
 
     pub(super) fn place_annotation_box(&mut self, page: usize, point: Point, tool: BoxTool) {
+        self.place_box(page, point, tool, String::new());
+    }
+
+    pub(in crate::app) fn paste_annotation_text(
+        &mut self,
+        page: usize,
+        point: Point,
+        text: String,
+    ) {
+        self.place_box(page, point, BoxTool::Text, text);
+    }
+
+    fn place_box(&mut self, page: usize, point: Point, tool: BoxTool, text: String) {
         let Some(open) = &self.open else { return };
         let Some(crop) = open
             .doc
@@ -350,7 +363,7 @@ impl Viewer {
         let (w, h, content) = match tool {
             BoxTool::Rectangle => (96.0, 54.0, BoxContent::Rectangle),
             BoxTool::Ellipse => (96.0, 54.0, BoxContent::Ellipse),
-            BoxTool::Text => (168.0, 66.0, BoxContent::Text(String::new())),
+            BoxTool::Text => (168.0, 66.0, BoxContent::Text(text)),
         };
         let (w, h) = (crop.width().min(w), crop.height().min(h));
         if w < 8.0 || h < 8.0 {

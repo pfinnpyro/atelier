@@ -55,6 +55,7 @@ cmap-resources (BSD-3-Clause; see
 | `atelier-convert` | Turns Word documents into PDFs: readers for OOXML, binary Word, RTF and OpenDocument, page layout, font subsetting and the PDF writer |
 | `atelier-cli` | The `atelier` command for inspecting and rendering files |
 | `atelier-ffi` | C interface to the engine, built as `atelier.dll` for other languages |
+| `atelier-web` | WebAssembly bindings for rendering PDF pages in a browser |
 
 Damaged files are read the way other viewers read them: a wrong `/Length`, wrong
 object offsets, a broken `startxref` or a missing xref table are repaired by
@@ -524,10 +525,16 @@ links that launch programs, print scripts) ever runs.
 | Page Up, Page Down, Space, Home, End, arrows | Move through the document |
 | Drag | Select text; Ctrl+C copies it, Esc clears it |
 | Ctrl+F, Enter, Shift+Enter, F3 | Search, next match, previous match |
-## Using the engine from .NET
+## Document composition and rendering
 
-`dotnet/` holds `Atelier.Net`, a NuGet package that calls the engine in-process
-through P/Invoke. See [dotnet/README.md](dotnet/README.md).
+[Atelier.Net](dotnet/README.md) exposes Atelier's native engine to .NET.
+Use [`AtelierDocument`](dotnet/README.md#author-an-atelier-document) to author
+content and layout, then let Atelier measure, place, and paginate it for PDF
+export. The same document can be saved as JSON or XML source or exported as
+editable DOCX.
+
+The [Atelier WebAssembly renderer](crates/atelier-web/README.md) renders the
+exported PDF pages in the browser.
 
 ## The `atelier` command
 

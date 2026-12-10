@@ -157,11 +157,6 @@ impl Viewer {
         self.rebuild(&HashSet::from([page]), true);
     }
 
-    /// Starts working out which way up each page reads.
-    pub(super) fn auto_orient(&mut self) {
-        self.start_orient(false);
-    }
-
     /// Starts auto-orient. A quiet run (when a file opens) shows nothing
     /// unless it turns pages or reads scans, and its turns do not count as
     /// unsaved changes. Scans are read with OCR when it is on.

@@ -12,7 +12,9 @@ mod function;
 mod image;
 mod interp;
 mod lines;
+mod page_edit;
 mod pattern;
+mod png;
 mod probe;
 mod redact;
 mod shading;
@@ -22,10 +24,11 @@ pub use cache::{set_image_cache_budget, trim_cache};
 pub use colorspace::ColorSpace;
 pub use font::TextFont;
 pub use interp::{
-    RenderOptions, Rendered, extract_graphics, extract_text, image_at, page_transform, probe_color,
-    render_page, render_region,
+    RenderOptions, Rendered, extract_graphics, extract_text, image_at, inspect_page_content,
+    page_transform, probe_color, render_page, render_region,
 };
 pub use lines::{PageGraphics, PageLine};
+pub use page_edit::{PageContentEdit, PageEdit, PageItem, PageItemEdit};
 pub use probe::{Paint, PaintKind, Probed, SpotColor, spot_colors};
 pub use redact::{RedactedPage, redact_page_content};
 pub use text::{PageText, TextGlyph, wrap_measured, wrap_measured_ranges};

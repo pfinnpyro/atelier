@@ -1524,121 +1524,102 @@ impl Viewer {
                 notes.push(note.clone());
             }
         }
-        egui::Panel::right("review-comments")
-            .resizable(true)
-            .default_size(340.0)
-            .size_range(super::controls::sidebar_width(ui, 150.0))
+        ui.horizontal(|ui| {
+            ui.heading("Comments");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::icons::button(ui, crate::icons::Icon::Close, "Close comments pane")
+                    .clicked()
+                {
+                    self.annotate.toggle_comments();
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.review_ui.changes, false, "Comments");
+            ui.selectable_value(&mut self.review_ui.changes, true, "Changes");
+        });
+        ui.separator();
+        if self.review_ui.changes {
+            self.revision_content(ui);
+            return;
+        }
+        if notes.is_empty() {
+            ui.weak("Select text or use the comment tool to add a comment.");
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("comments-list")
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("Comments");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if crate::icons::button(
-                            ui,
-                            crate::icons::Icon::Close,
-                            "Close comments pane",
-                        )
-                        .clicked()
-                        {
-                            self.annotate.toggle_comments();
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.review_ui.changes, false, "Comments");
-                    ui.selectable_value(&mut self.review_ui.changes, true, "Changes");
-                });
-                ui.separator();
-                if self.review_ui.changes {
-                    self.revision_content(ui);
-                    return;
-                }
-                if notes.is_empty() {
-                    ui.weak("Select text or use the comment tool to add a comment.");
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("comments-list")
-                    .show(ui, |ui| {
-                        for note in notes {
-                            let selected = self
-                                .annotate
-                                .note
-                                .as_ref()
-                                .is_some_and(|n| same_comment(n, &note));
-                            let dimmed = self.annotate.note.is_some() && !selected;
-                            ui.push_id(
-                                (
-                                    note.page,
-                                    note.target.map(|t| match t {
-                                        ReviewTarget::Saved(i) => (0, i),
-                                        ReviewTarget::Added(i) => (1, i),
-                                    }),
-                                    note.at.x.to_bits(),
-                                    note.at.y.to_bits(),
-                                ),
-                                |ui| {
-                                    ui.scope(|ui| {
-                                        if dimmed {
-                                            ui.multiply_opacity(0.45);
-                                        }
-                                        let card = egui::Frame::new()
-                                            .inner_margin(10)
-                                            .outer_margin(egui::Margin::symmetric(4, 5))
-                                            .corner_radius(6)
-                                            .fill(ui.visuals().faint_bg_color)
-                                            .stroke(Stroke::new(
-                                                if selected { 2.0 } else { 1.0 },
-                                                if selected {
-                                                    color32(note.color)
-                                                } else {
-                                                    ui.visuals()
-                                                        .widgets
-                                                        .noninteractive
-                                                        .bg_stroke
-                                                        .color
-                                                },
-                                            ))
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.weak(format!(
-                                                    "Page {} · {}",
-                                                    note.page + 1,
-                                                    note.state.as_deref().unwrap_or("Pending")
-                                                ));
-                                                if selected {
-                                                    ui.strong(if note.target.is_some() {
-                                                        "Review comment"
-                                                    } else {
-                                                        "New comment"
-                                                    });
-                                                    self.note_editor(ui);
-                                                } else {
-                                                    let label = format!(
-                                                        "{}\n{}\n{}",
-                                                        note.author,
-                                                        display_date(&note.created),
-                                                        note.text
-                                                            .chars()
-                                                            .take(280)
-                                                            .collect::<String>()
-                                                    );
-                                                    ui.add(egui::Label::new(label).wrap());
-                                                }
+                for note in notes {
+                    let selected = self
+                        .annotate
+                        .note
+                        .as_ref()
+                        .is_some_and(|n| same_comment(n, &note));
+                    let dimmed = self.annotate.note.is_some() && !selected;
+                    ui.push_id(
+                        (
+                            note.page,
+                            note.target.map(|t| match t {
+                                ReviewTarget::Saved(i) => (0, i),
+                                ReviewTarget::Added(i) => (1, i),
+                            }),
+                            note.at.x.to_bits(),
+                            note.at.y.to_bits(),
+                        ),
+                        |ui| {
+                            ui.scope(|ui| {
+                                if dimmed {
+                                    ui.multiply_opacity(0.45);
+                                }
+                                let card = egui::Frame::new()
+                                    .inner_margin(10)
+                                    .outer_margin(egui::Margin::symmetric(4, 5))
+                                    .corner_radius(6)
+                                    .fill(ui.visuals().faint_bg_color)
+                                    .stroke(Stroke::new(
+                                        if selected { 2.0 } else { 1.0 },
+                                        if selected {
+                                            color32(note.color)
+                                        } else {
+                                            ui.visuals().widgets.noninteractive.bg_stroke.color
+                                        },
+                                    ))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.weak(format!(
+                                            "Page {} · {}",
+                                            note.page + 1,
+                                            note.state.as_deref().unwrap_or("Pending")
+                                        ));
+                                        if selected {
+                                            ui.strong(if note.target.is_some() {
+                                                "Review comment"
+                                            } else {
+                                                "New comment"
                                             });
-                                        if !selected
-                                            && card.response.interact(Sense::click()).clicked()
-                                        {
-                                            self.go_to_page(note.page);
-                                            self.annotate.focus_comment(note.clone());
-                                        }
-                                        if selected && self.annotate.reveal_comment {
-                                            card.response.scroll_to_me(Some(egui::Align::Center));
-                                            self.annotate.reveal_comment = false;
+                                            self.note_editor(ui);
+                                        } else {
+                                            let label = format!(
+                                                "{}\n{}\n{}",
+                                                note.author,
+                                                display_date(&note.created),
+                                                note.text.chars().take(280).collect::<String>()
+                                            );
+                                            ui.add(egui::Label::new(label).wrap());
                                         }
                                     });
-                                },
-                            );
-                        }
-                    });
+                                if !selected && card.response.interact(Sense::click()).clicked() {
+                                    self.go_to_page(note.page);
+                                    self.annotate.focus_comment(note.clone());
+                                }
+                                if selected && self.annotate.reveal_comment {
+                                    card.response.scroll_to_me(Some(egui::Align::Center));
+                                    self.annotate.reveal_comment = false;
+                                }
+                            });
+                        },
+                    );
+                }
             });
     }
 
@@ -2173,7 +2154,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    viewer.comments_panel(ui);
+                    viewer.views_sidebar(ui);
                     egui::CentralPanel::no_frame().show(ui, |ui| {
                         viewer.view_size = ui.available_size();
                         let page = viewer.open.as_ref().unwrap().layout.page_rect(0).unwrap();

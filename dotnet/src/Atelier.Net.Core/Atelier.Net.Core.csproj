@@ -8,7 +8,7 @@
     <IsAotCompatible>true</IsAotCompatible>
 
     <PackageId>Atelier.Net.Core</PackageId>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <Authors>pfinnpyro</Authors>
     <Description>Open PDFs and inspect page geometry with the Atelier native engine.</Description>
     <PackageTags>pdf;render;rasterizer;native</PackageTags>

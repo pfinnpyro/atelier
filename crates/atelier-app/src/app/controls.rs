@@ -3,6 +3,7 @@
 use eframe::egui::{self, CornerRadius, Response, Stroke, Vec2};
 
 pub(super) const HEIGHT: f32 = 30.0;
+const TOOLBAR_WIDTH: f32 = 150.0;
 use crate::settings::ButtonDisplay;
 
 /// The toolbar's icons are the app's SVG icons, which stay sharp at any
@@ -96,7 +97,15 @@ pub(super) fn toolbar_button(
     selected: bool,
 ) -> Response {
     ui.add_enabled(enabled, |ui: &mut egui::Ui| {
-        let width = content_width(ui, label, display);
+        let width = if display == ButtonDisplay::IconOnly
+            && ui.layout().main_dir() == egui::Direction::TopDown
+        {
+            57.0 // The collapsed split button's 32-point main control plus its 25-point menu.
+        } else if display == ButtonDisplay::IconOnly {
+            32.0
+        } else {
+            TOOLBAR_WIDTH
+        };
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), egui::Sense::hover());
         let response = response(ui, rect, ui.auto_id_with(label), label);
         response.widget_info(|| {
@@ -115,7 +124,11 @@ pub(super) fn toolbar_button(
             Stroke::new(1.0, visuals.bg_stroke.color),
             egui::StrokeKind::Inside,
         );
-        content(ui, rect, label, kind, display, visuals.text_color());
+        if display == ButtonDisplay::IconOnly {
+            icon(ui, rect, kind, visuals.text_color());
+        } else {
+            content(ui, rect, label, kind, display, visuals.text_color());
+        }
         response.on_hover_text(label)
     })
 }
@@ -144,7 +157,14 @@ pub(super) fn split_button_with_menu_icon(
     } else {
         25.0
     };
-    let size = Vec2::new(content_width(ui, label, display) + menu_width, HEIGHT);
+    let size = Vec2::new(
+        if display == ButtonDisplay::IconOnly {
+            content_width(ui, label, display) + menu_width
+        } else {
+            TOOLBAR_WIDTH
+        },
+        HEIGHT,
+    );
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let main_rect = rect.with_max_x(rect.max.x - menu_width);
     let arrow_rect = rect.with_min_x(main_rect.max.x);
@@ -303,6 +323,33 @@ pub(super) fn style(ctx: &egui::Context) {
             style.visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
         });
     }
+}
+
+pub(super) fn high_contrast_black(ctx: &egui::Context) {
+    ctx.style_mut_of(egui::Theme::Dark, |style| {
+        let mut visuals = egui::Visuals::dark();
+        visuals.override_text_color = Some(egui::Color32::WHITE);
+        visuals.panel_fill = egui::Color32::BLACK;
+        visuals.window_fill = egui::Color32::BLACK;
+        visuals.extreme_bg_color = egui::Color32::BLACK;
+        visuals.faint_bg_color = egui::Color32::from_gray(18);
+        visuals.code_bg_color = egui::Color32::BLACK;
+        visuals.selection.bg_fill = egui::Color32::WHITE;
+        visuals.selection.stroke.color = egui::Color32::BLACK;
+        for widget in [
+            &mut visuals.widgets.noninteractive,
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            widget.bg_fill = egui::Color32::BLACK;
+            widget.weak_bg_fill = egui::Color32::from_gray(18);
+            widget.bg_stroke.color = egui::Color32::WHITE;
+            widget.fg_stroke.color = egui::Color32::WHITE;
+        }
+        style.visuals = visuals;
+    });
 }
 
 pub(super) fn parse_zoom(text: &str) -> Option<f64> {

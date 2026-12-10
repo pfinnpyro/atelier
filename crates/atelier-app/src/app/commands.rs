@@ -47,7 +47,6 @@ impl Viewer {
                 Command::RedactCopy
                     | Command::RotateLeft
                     | Command::RotateRight
-                    | Command::AutoOrient
                     | Command::Comment
                     | Command::Draw
                     | Command::InkSignature
@@ -64,6 +63,7 @@ impl Viewer {
                     | Command::Organize
                     | Command::SideBySide
                     | Command::Sidebar
+                    | Command::PdfEncryption
                     | Command::Inspector
                     | Command::Comments
             )
@@ -81,9 +81,11 @@ impl Viewer {
             | Command::Ellipse
             | Command::TextBox => self.redaction.is_none() && open,
             Command::Fields => self.open.as_ref().is_some_and(|o| o.form.is_some()),
-            Command::AutoOrient => self.open.as_ref().is_some_and(|o| o.orienting.is_none()),
             Command::SideBySide => open && !self.organize.grid,
-            Command::EditPdfCanvas => self.can_edit_project() && !self.project_canvas_active(),
+            Command::EditPdfCanvas => {
+                open && !self.project_canvas_active() && self.redaction.is_none()
+            }
+            Command::Watermark => open && self.redaction.is_none(),
             Command::EditPdfLayout => self.can_edit_project(),
             Command::LayoutGuides => self.open.as_ref().is_some_and(|o| o.guides.is_some()),
             Command::RedactCopy => self.redaction.is_none() && open,
@@ -136,6 +138,25 @@ impl Viewer {
         if !self.command_enabled(c) {
             return;
         }
+        if matches!(
+            c,
+            Command::Comment
+                | Command::Draw
+                | Command::Rectangle
+                | Command::Ellipse
+                | Command::TextBox
+                | Command::InkSignature
+                | Command::DrawRectangle
+                | Command::DrawEllipse
+                | Command::DrawArrow
+                | Command::DrawTextBox
+                | Command::EditAnnotationGeometry
+                | Command::DetectFields
+                | Command::ComparePdfs
+                | Command::Organize
+        ) {
+            self.content_editor = Default::default();
+        }
         let centre = self.view_size / 2.0;
         let pick_tool = |v: &mut Viewer, tool: Tool| {
             v.set_tool(if v.annotate.tool == tool {
@@ -157,7 +178,14 @@ impl Viewer {
             Command::Quit => self.quit(),
             Command::NewPdf => self.new_pdf_editor(),
             Command::EditPdfLayout => self.show_pdf_layout(),
-            Command::EditPdfCanvas => self.start_pdf_canvas(),
+            Command::EditPdfCanvas => {
+                if self.can_edit_project() {
+                    self.start_pdf_canvas();
+                } else {
+                    self.start_content_editor();
+                }
+            }
+            Command::Watermark => self.start_watermark_editor(),
             Command::LayoutGuides => {
                 if let Some(open) = &mut self.open {
                     open.show_guides = !open.show_guides;
@@ -189,8 +217,10 @@ impl Viewer {
             Command::SaveCopy => self.save(SaveTo::Copy),
             // Also where keys are kept, so it needs no document.
             Command::Protect => self.open_protect(),
+            Command::PdfEncryption => self.open_inspector_encryption(),
             Command::Sign | Command::BackInk => self.open_signing(),
             Command::Print => self.open_print(),
+            Command::QuickPrint => self.quick_print(),
             // Passed on as the key presses they stand for, so whatever has
             // the keys (a text box, the page's marks) takes them.
             Command::Undo => self.injected.push(key_press(Key::Z, false)),
@@ -226,13 +256,29 @@ impl Viewer {
                 if self.reviewing_fields() {
                     self.close_detect();
                 } else {
+                    self.canvas_tools = None;
+                    self.compare = None;
+                    self.set_tool(Tool::Select);
+                    self.geometry = Default::default();
+                    if self.organize.grid {
+                        self.toggle_page_grid();
+                    }
                     self.start_detect();
                 }
             }
             Command::Profiles => self.toggle_profiles(),
             Command::Sidebar => self.toggle_sidebar(),
-            Command::Comments => self.annotate.toggle_comments(),
-            Command::Inspector => self.inspector.open = !self.inspector.open,
+            Command::Comments => {
+                self.views_expanded = true;
+                self.annotate.toggle_comments();
+            }
+            Command::Inspector => {
+                self.views_expanded = true;
+                self.inspector.open = !self.inspector.open || self.annotate.comments_open;
+                if self.annotate.comments_open {
+                    self.annotate.toggle_comments();
+                }
+            }
             Command::Fields => self.toggle_highlight(),
             Command::Colours => self.toggle_colors(),
             Command::ZoomIn => self.zoom_by(1.25, centre),
@@ -253,7 +299,10 @@ impl Viewer {
             Command::ComparePdfs => self.start_compare(),
             Command::EditNavigation => self.open_navigation(),
             Command::RedactCopy => self.open_redaction(),
-            Command::Organize => self.toggle_page_grid(),
+            Command::Organize => {
+                self.compare = None;
+                self.toggle_page_grid();
+            }
             Command::PreviousPage => self.go_to_page(page.saturating_sub(1)),
             Command::NextPage => self.go_to_page(page + 1),
             Command::FirstPage => self.go_to_page(0),
@@ -267,7 +316,6 @@ impl Viewer {
             }
             Command::RotateLeft => self.rotate_pages(-1),
             Command::RotateRight => self.rotate_pages(1),
-            Command::AutoOrient => self.auto_orient(),
             Command::Website => {
                 crate::update::open_page(&format!("https://github.com/{}", crate::update::REPO));
             }

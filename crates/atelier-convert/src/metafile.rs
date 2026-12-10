@@ -46,6 +46,19 @@ pub enum Shape {
         stroke: Option<(Rgb, f64)>,
     },
     Text(Text),
+    /// Graphics state, for drawings built from canvas operations.
+    Save,
+    Restore,
+    /// A matrix [a b c d e f] in the drawing's y-down points.
+    Transform([f64; 6]),
+    Clip {
+        segs: Vec<Seg>,
+        even_odd: bool,
+    },
+    /// Dash lengths for later strokes; empty for solid.
+    Dash(Vec<f64>),
+    /// Fill and stroke opacity in thousandths.
+    Alpha(u16, u16),
     /// A bitmap file (BMP) set in a box: its top left and size.
     Bitmap {
         at: P,
@@ -76,6 +89,8 @@ pub struct Text {
     pub across: u8,
     /// 0 top, 1 baseline, 2 bottom.
     pub down: u8,
+    /// Optional `(width, height, fit)` box. Fit 1 shrinks one line; fit 2 also wraps.
+    pub fit: Option<(f64, f64, u8)>,
 }
 
 #[derive(Debug)]
@@ -731,6 +746,7 @@ impl Gdi {
                 8 => 2,
                 _ => 0,
             },
+            fit: None,
         }));
     }
 
@@ -804,6 +820,12 @@ impl Gdi {
         let mean = (k.0.abs() + k.1.abs()) / 2.0;
         for s in &mut shapes {
             match s {
+                Shape::Save
+                | Shape::Restore
+                | Shape::Transform(_)
+                | Shape::Clip { .. }
+                | Shape::Dash(_)
+                | Shape::Alpha(..) => {}
                 Shape::Path { segs, stroke, .. } => {
                     for g in segs.iter_mut() {
                         match g {
@@ -873,6 +895,12 @@ fn extent(shapes: &[Shape]) -> Option<(P, P)> {
                     }
                 }
             }
+            Shape::Save
+            | Shape::Restore
+            | Shape::Transform(_)
+            | Shape::Clip { .. }
+            | Shape::Dash(_)
+            | Shape::Alpha(..) => {}
             Shape::Text(t) => see(&t.at),
             Shape::Bitmap { at, size, .. } => {
                 see(at);

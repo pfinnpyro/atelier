@@ -1,4 +1,5 @@
 using Atelier.Editing;
+using Atelier.Drawing;
 using Atelier.Conversion;
 using Atelier.Export;
 using Atelier.Rendering;
@@ -9,6 +10,72 @@ namespace Atelier.Tests;
 
 public class PdfDocumentTests
 {
+    private static PdfReviewPage[] ReviewDrawing() =>
+    [
+        new(1, new PdfDrawing(120, 190,
+        [
+            new PdfTextBox([12, 20, 90, 65], "APPROVED\nA measured reviewer comment")
+            {
+                Bold = true, Border = 0xB00000, Fill = 0xFFDF90, Color = 0x102030
+            },
+            new PdfDrawPath([[0, 100], [100, 100]])
+            {
+                Stroke = 0x0000FF, StrokeWidth = 4, Clip = [15, 95, 35, 10],
+            },
+        ])),
+    ];
+
+    [Fact]
+    public void ReviewDrawsIntoRotatedPageContentAndAppendsMultiPageManifest()
+    {
+        var sourceBytes = SamplePdf.TwoPages(cropped: true);
+        using var source = PdfDocument.Open(sourceBytes);
+        using var manifest = PdfDocument.Open(SamplePdf.TwoPages());
+        using var updated = source.ApplyReview(ReviewDrawing(), manifest);
+        AssertReview(source, manifest, updated);
+        Assert.Equal(sourceBytes, source.Export());
+        Assert.DoesNotContain("/FreeText", System.Text.Encoding.ASCII.GetString(updated.Export()));
+    }
+
+    [Fact]
+    public async Task IntakeAppliesReviewAndRejectsInvalidOrEncryptedInputs()
+    {
+        var worker = Environment.GetEnvironmentVariable("ATELIER_INTAKE_TEST_WORKER");
+        if (string.IsNullOrEmpty(worker))
+            return;
+        var sourceBytes = SamplePdf.TwoPages(cropped: true);
+        var manifestBytes = SamplePdf.TwoPages();
+        var intake = new PdfIntake(worker);
+        var geometry = await intake.InspectReviewPagesAsync(sourceBytes);
+        Assert.Equal(new PdfReviewGeometry(1, 120, 190), geometry[1]);
+        using var source = PdfDocument.Open(sourceBytes);
+        using var manifest = PdfDocument.Open(manifestBytes);
+        using var updated = PdfDocument.Open(await intake.ApplyReviewAsync(sourceBytes, ReviewDrawing(), manifestBytes));
+        AssertReview(source, manifest, updated);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            intake.ApplyReviewAsync(sourceBytes, [new PdfReviewPage(99, ReviewDrawing()[0].Drawing)], manifestBytes));
+        var encrypted = source.ExportEncrypted("", "owner");
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            intake.ApplyReviewAsync(sourceBytes, ReviewDrawing(), encrypted));
+        Assert.Contains("refuses encrypted", failure.Message);
+        Assert.Equal(sourceBytes, source.Export());
+    }
+
+    private static void AssertReview(PdfDocument source, PdfDocument manifest, PdfDocument updated)
+    {
+        var options = new RenderOptions { Dpi = 72, Format = PdfPixelFormat.Rgba8 };
+        Assert.Equal(4, updated.PageCount);
+        Assert.Equal(source.GetPage(0).Render(options).Pixels, updated.GetPage(0).Render(options).Pixels);
+        Assert.Equal(source.GetPage(1).Geometry, updated.GetPage(1).Geometry);
+        var review = updated.GetPage(1).Render(options);
+        Assert.Equal(new byte[] { 255, 223, 144, 255 }, Pixel(review, 92, 74));
+        Assert.True(Pixel(review, 12, 70)[0] > Pixel(review, 12, 70)[1]);
+        Assert.Equal(new byte[] { 0, 0, 255, 255 }, Pixel(review, 30, 100));
+        Assert.Equal(new byte[] { 255, 255, 255, 255 }, Pixel(review, 75, 100));
+        for (int page = 0; page < manifest.PageCount; page++)
+            Assert.Equal(manifest.GetPage(page).Render(options).Pixels, updated.GetPage(page + 2).Render(options).Pixels);
+    }
+
     [Fact]
     public void ReportsEngineVersion() => Assert.Matches(@"^\d+\.\d+\.\d+", PdfDocument.EngineVersion);
 
@@ -108,6 +175,10 @@ public class PdfDocumentTests
         Assert.Contains(first.Pixels[footer], value => value < 240);
         var measured = PdfConversion.MeasureText("Shipment", "Arial", 12);
         Assert.True(measured.Width > 0);
+        var bold = PdfConversion.MeasureText("Shipment", "Arial", 12, bold: true, italic: false);
+        Assert.True(bold.Width > measured.Width);
+        Assert.Equal(measured.Width * 4, PdfConversion.MeasureText("Shipment", "Arial", 48).Width, 6);
+        Assert.Throws<AtelierException>(() => PdfConversion.MeasureText("x", "Arial", 49));
 
         var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5fkAAAAASUVORK5CYII=");
         var chart = PdfConversion.FromPng(png, 96, 72);
@@ -121,7 +192,8 @@ public class PdfDocumentTests
     public void PlacesTransparentChartOnLandscapeLetter()
     {
         var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAHUlEQVR4AQESAO3/AAAAAAD/AAD/AAAAAAD/AAD/G/YD/fRG0+8AAAAASUVORK5CYII=");
-        var chart = PdfConversion.FromPng(png, 792, 612, 72, 60, 200, 200);
+        var chart = PdfConversion.FromPng(png, 792, 612, 72, 60, 200, 200, "Production KPI chart");
+        Assert.Contains("/Title (Production KPI chart)", System.Text.Encoding.ASCII.GetString(chart.Bytes));
         using var pdf = PdfDocument.Open(chart.Bytes);
         var page = pdf.GetPage(0);
         Assert.Equal((792.0, 612.0), (page.Width, page.Height));
@@ -129,6 +201,10 @@ public class PdfDocumentTests
         Assert.Equal(0, Pixel(rendered, 20, 20)[3]);
         Assert.Equal(0, Pixel(rendered, 100, 90)[3]);
         Assert.Equal(new byte[] { 255, 0, 0, 255 }, Pixel(rendered, 240, 90));
+        using var drawing = PdfComposer.Draw(new PdfDrawing(120, 120, [new PdfDrawPng([10, 10, 40, 40], png)]));
+        var drawn = drawing.GetPage(0).Render(new RenderOptions { Dpi = 72, BackgroundArgb = 0, Format = PdfPixelFormat.Rgba8 });
+        Assert.Equal(0, Pixel(drawn, 15, 20)[3]);
+        Assert.Equal(new byte[] { 255, 0, 0, 255 }, Pixel(drawn, 45, 20));
     }
 
     [Fact]
@@ -150,7 +226,7 @@ public class PdfDocumentTests
         try
         {
             await Assert.ThrowsAsync<TimeoutException>(() =>
-                new PdfIntake(worker, TimeSpan.FromSeconds(2)).InspectAsync(SamplePdf.TwoPages()));
+                new PdfIntake(worker, TimeSpan.FromSeconds(2)).ApplyReviewAsync(SamplePdf.TwoPages(), ReviewDrawing()));
             int pid = int.Parse(await File.ReadAllTextAsync(pidPath), System.Globalization.CultureInfo.InvariantCulture);
             try
             {

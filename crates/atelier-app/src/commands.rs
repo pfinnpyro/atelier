@@ -13,6 +13,7 @@ pub enum Command {
     NewPdf,
     EditPdfLayout,
     EditPdfCanvas,
+    Watermark,
     Open,
     ConvertWord,
     ConvertWordFolder,
@@ -26,8 +27,10 @@ pub enum Command {
     SaveAs,
     SaveCopy,
     Protect,
+    PdfEncryption,
     Sign,
     Print,
+    QuickPrint,
     Undo,
     Redo,
     Cut,
@@ -76,7 +79,6 @@ pub enum Command {
     NextTab,
     RotateLeft,
     RotateRight,
-    AutoOrient,
     Website,
     ReleaseNotes,
     ReportIssue,
@@ -156,7 +158,7 @@ pub struct MenuDef {
 use Command as C;
 use Entry::{Check, Item, Recent, Separator, Sub};
 
-const MARK: &[Entry] = &[
+pub(crate) const MARK: &[Entry] = &[
     Item(C::Highlight, "Highlight Selected Text", ""),
     Check(C::Comment, "Add a Comment", ""),
     Check(C::Draw, "Draw", ""),
@@ -186,6 +188,7 @@ pub const MENUS: &[MenuDef] = &[
             Item(C::NewPdf, "New PDF", "Mod+N"),
             Item(C::EditPdfLayout, "Edit PDF Layout", ""),
             Item(C::EditPdfCanvas, "Edit Document", ""),
+            Item(C::Watermark, "Watermark Pages…", ""),
             Item(C::Open, "Open…", "Mod+O"),
             Recent,
             Sub("Convert Word to PDF", CONVERT),
@@ -202,9 +205,11 @@ pub const MENUS: &[MenuDef] = &[
             Item(C::RedactCopy, "Secure Redaction…", ""),
             Separator,
             Item(C::Protect, "Protect with OpenPGP…", ""),
+            Item(C::PdfEncryption, "PDF Passwords and Permissions…", ""),
             Item(C::Sign, "Sign with Certificate…", ""),
             Separator,
             Item(C::Print, "Print…", "Mod+P"),
+            Item(C::QuickPrint, "Quick Print", ""),
         ],
     },
     MenuDef {
@@ -265,7 +270,6 @@ pub const MENUS: &[MenuDef] = &[
             Separator,
             Item(C::RotateLeft, "Rotate Pages Left", "Mod+Shift+-"),
             Item(C::RotateRight, "Rotate Pages Right", "Mod+Shift+="),
-            Item(C::AutoOrient, "Auto-orient Pages", ""),
         ],
     },
     MenuDef {

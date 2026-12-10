@@ -2,7 +2,15 @@
 
 use atelier_filters::encode_flate;
 
-pub fn encode_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
+impl crate::Rendered {
+    /// Encodes the page as an RGBA PNG, including any transparent background.
+    pub fn to_png(&self) -> Vec<u8> {
+        let pixels = &self.pixmap;
+        encode_rgba(pixels.width(), pixels.height(), &pixels.to_rgba())
+    }
+}
+
+fn encode_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&(width as u32).to_be_bytes());

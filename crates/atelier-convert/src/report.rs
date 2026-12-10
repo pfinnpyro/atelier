@@ -131,6 +131,20 @@ pub fn png_pdf_on_page(
     height: f64,
     area: [f64; 4],
 ) -> Result<Pdf, String> {
+    png_pdf_with_title(data, width, height, area, "")
+}
+
+/// Places a PNG on a page and sets its document title.
+pub fn png_pdf_with_title(
+    data: &[u8],
+    width: f64,
+    height: f64,
+    area: [f64; 4],
+    title: &str,
+) -> Result<Pdf, String> {
+    if title.len() > 4096 {
+        return Err("PNG document title is too long".into());
+    }
     if !data.starts_with(b"\x89PNG\r\n\x1a\n")
         || ![width, height]
             .into_iter()
@@ -171,6 +185,7 @@ pub fn png_pdf_on_page(
         ..Default::default()
     };
     let pdf = write(Doc {
+        title: title.to_owned(),
         sections: vec![section],
         ..Default::default()
     })?;
@@ -192,13 +207,24 @@ fn write(mut doc: Doc) -> Result<Pdf, String> {
 
 /// Measures a line using the same font resolution and glyph advances as reports.
 pub fn measure_text(text: &str, family: &str, size: f64) -> Result<(f64, Vec<String>), String> {
-    if !(6.0..=36.0).contains(&size) || text.chars().any(char::is_control) {
-        return Err("measure a single line using a font size between 6 and 36 points".into());
+    measure_text_styled(text, family, size, false, false)
+}
+
+/// Measures a line in the regular, bold, italic or bold-italic face, as layout resolves it.
+pub fn measure_text_styled(
+    text: &str,
+    family: &str,
+    size: f64,
+    bold: bool,
+    italic: bool,
+) -> Result<(f64, Vec<String>), String> {
+    if !(6.0..=48.0).contains(&size) || text.chars().any(char::is_control) {
+        return Err("measure a single line using a font size between 6 and 48 points".into());
     }
     let mut fonts = crate::fonts::Fonts::default();
     let mut width = 0.0;
     for ch in text.chars() {
-        let (face, glyph) = fonts.glyph(family, false, false, ch)?;
+        let (face, glyph) = fonts.glyph(family, bold, italic, ch)?;
         width += fonts.faces[face].advance(glyph) * size;
     }
     Ok((width, fonts.take_warnings()))

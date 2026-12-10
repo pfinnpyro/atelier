@@ -1,6 +1,6 @@
 //! Writes laid-out pages as a PDF.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use atelier_filters::encode_flate;
@@ -9,6 +9,91 @@ use atelier_syntax::{Dict, Name, ObjRef, Object, PdfString, Stream, serialize};
 use crate::layout::{Graphic, Op, Output, Vector, VectorOp};
 use crate::metafile::Seg;
 use crate::model::Rgb;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{fonts::Fonts, layout::Page};
+    use atelier_render::{RenderOptions, render_page};
+    use atelier_syntax::Document;
+
+    fn render(ops: Vec<VectorOp>) -> atelier_render::Rendered {
+        let out = Output {
+            pages: vec![Page {
+                section: 0,
+                width: 200.0,
+                height: 200.0,
+                ops: vec![Op::Image {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 200.0,
+                    h: 180.0,
+                    id: 0,
+                    page: (false, false),
+                }],
+            }],
+            fonts: Fonts::default(),
+            images: vec![Graphic::Vector(Vector {
+                width: 200.0,
+                height: 180.0,
+                ops,
+            })],
+            warnings: vec![],
+        };
+        let doc = Document::open(write(&out, "")).unwrap();
+        let pages = doc.pages().unwrap();
+        render_page(
+            &doc,
+            &pages[0],
+            &RenderOptions {
+                scale: 1.0,
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn rectangle(x: f64, y: f64, width: f64, height: f64, color: Rgb) -> VectorOp {
+        VectorOp::Path {
+            segs: vec![
+                Seg::Move((x, y)),
+                Seg::Line((x + width, y)),
+                Seg::Line((x + width, y + height)),
+                Seg::Line((x, y + height)),
+                Seg::Close,
+            ],
+            fill: Some(color),
+            even_odd: false,
+            stroke: None,
+        }
+    }
+
+    #[test]
+    fn canvas_transform_uses_top_left_coordinates() {
+        let rendered = render(vec![
+            VectorOp::Transform([0.0, 1.0, -1.0, 0.0, 200.0, 0.0]),
+            rectangle(120.0, 95.0, 60.0, 10.0, [0, 255, 0]),
+        ]);
+        let pixmap = rendered.pixmap;
+        assert_eq!(&pixmap.pixel(100, 150)[..3], &[0, 255, 0]);
+        assert_eq!(&pixmap.pixel(150, 100)[..3], &[255, 255, 255]);
+    }
+
+    #[test]
+    fn canvas_opacity_blends_and_restores() {
+        let rendered = render(vec![
+            VectorOp::Save,
+            VectorOp::Alpha(500, 1000),
+            rectangle(0.0, 0.0, 100.0, 100.0, [0, 0, 255]),
+            VectorOp::Restore,
+            rectangle(100.0, 0.0, 100.0, 100.0, [0, 0, 255]),
+        ]);
+        let pixmap = rendered.pixmap;
+        let p = pixmap.pixel(50, 50);
+        assert!((126..=129).contains(&p[0]) && p[0] == p[1] && p[2] == 255);
+        assert_eq!(&pixmap.pixel(150, 50)[..3], &[0, 0, 255]);
+    }
+}
 
 #[derive(Default)]
 struct Writer {
@@ -178,6 +263,58 @@ fn drawing(v: &Vector, out: &Output) -> String {
     };
     for op in &v.ops {
         match op {
+            VectorOp::Save => s.push_str("q\n"),
+            VectorOp::Transform([a, b, c, d, e, f]) => {
+                // Conjugate the top-left, y-down transform by the PDF y flip.
+                let _ = writeln!(
+                    s,
+                    "{a:.6} {:.6} {:.6} {d:.6} {:.3} {:.3} cm",
+                    -b,
+                    -c,
+                    e + c * h,
+                    h * (1.0 - d) - f
+                );
+            }
+            VectorOp::Dash(values) => {
+                let _ = write!(s, "[");
+                for value in values {
+                    let _ = write!(s, "{value:.3} ");
+                }
+                s.push_str("] 0 d\n");
+            }
+            VectorOp::Alpha(fill, stroke) => {
+                let _ = writeln!(s, "/GS{fill}_{stroke} gs");
+            }
+            VectorOp::ClipRect([x, y, width, height]) => {
+                let _ = writeln!(
+                    s,
+                    "q {x:.3} {:.3} {width:.3} {height:.3} re W n",
+                    h - y - height
+                );
+            }
+            VectorOp::Restore => s.push_str("Q\n"),
+            VectorOp::Clip { segs, even_odd } => {
+                for segment in segs {
+                    match segment {
+                        Seg::Move(p) => {
+                            pt(&mut s, *p);
+                            s.push_str("m\n");
+                        }
+                        Seg::Line(p) => {
+                            pt(&mut s, *p);
+                            s.push_str("l\n");
+                        }
+                        Seg::Curve(a, b, c) => {
+                            pt(&mut s, *a);
+                            pt(&mut s, *b);
+                            pt(&mut s, *c);
+                            s.push_str("c\n");
+                        }
+                        Seg::Close => s.push_str("h\n"),
+                    }
+                }
+                s.push_str(if *even_odd { "W* n\n" } else { "W n\n" });
+            }
             VectorOp::Path {
                 segs,
                 fill,
@@ -267,7 +404,7 @@ fn drawing(v: &Vector, out: &Output) -> String {
 }
 
 /// Only links that cannot run anything are kept.
-fn safe(url: &str) -> bool {
+pub(crate) fn safe(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
     ["http://", "https://", "mailto:", "ftp://", "tel:"]
         .iter()
@@ -376,9 +513,34 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
     }
     // Drawings use the fonts and bitmaps too; each fills the unit square,
     // as a bitmap does.
+    let alphas: BTreeSet<_> = out
+        .images
+        .iter()
+        .filter_map(|g| match g {
+            Graphic::Vector(v) => Some(v),
+            Graphic::Raster(_) => None,
+        })
+        .flat_map(|v| v.ops.iter())
+        .filter_map(|op| match op {
+            VectorOp::Alpha(fill, stroke) => Some((*fill, *stroke)),
+            _ => None,
+        })
+        .collect();
+    let mut states = Dict::new();
+    for (fill, stroke) in alphas {
+        states.insert(
+            Name::new(format!("GS{fill}_{stroke}")),
+            Object::Dict(dict(vec![
+                ("Type", name("ExtGState")),
+                ("ca", Object::Real(f64::from(fill) / 1000.0)),
+                ("CA", Object::Real(f64::from(stroke) / 1000.0)),
+            ])),
+        );
+    }
     let inner = w.add(Object::Dict(dict(vec![
         ("Font", Object::Dict(fonts.clone())),
         ("XObject", Object::Dict(images.clone())),
+        ("ExtGState", Object::Dict(states)),
     ])));
     for (i, g) in out.images.iter().enumerate() {
         let Graphic::Vector(v) = g else { continue };
@@ -388,7 +550,11 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
             ("BBox", numbers(&[0.0, 0.0, v.width, v.height])),
             (
                 "Matrix",
-                numbers(&[1.0 / v.width, 0.0, 0.0, 1.0 / v.height, 0.0, 0.0]),
+                Object::Array(
+                    [1.0 / v.width, 0.0, 0.0, 1.0 / v.height, 0.0, 0.0]
+                        .map(Object::Real)
+                        .to_vec(),
+                ),
             ),
             ("Resources", inner.clone()),
         ]);
@@ -456,6 +622,26 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
                     0.0,
                     glyphs,
                 ),
+                Op::Line {
+                    x,
+                    y,
+                    x2,
+                    y2,
+                    width,
+                    color,
+                } => {
+                    s.push_str(&paint(*color, "RG"));
+                    let _ = writeln!(
+                        s,
+                        "{width:.3} w {x:.3} {:.3} m {x2:.3} {:.3} l S",
+                        flip(*y),
+                        flip(*y2)
+                    );
+                }
+                Op::Signature { x, y, w, h, .. } => {
+                    s.push_str("0 0 0 RG 0.6 w ");
+                    let _ = writeln!(s, "{x:.3} {:.3} {w:.3} {h:.3} re S", flip(y + h));
+                }
             }
         }
         let content = w.stream(Dict::new(), s.as_bytes(), true);
