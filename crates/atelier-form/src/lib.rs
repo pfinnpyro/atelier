@@ -40,7 +40,6 @@ pub use fill::FillWarning;
 pub use navigation::{PageNumberStyle, page_labels};
 pub use new_field::{CheckMark, NewField, NewFieldKind};
 pub use pages::{PageSlot, apply_review};
-pub use watermark::{WatermarkPlacement, place_watermark};
 pub use profile::{
     DatePart, Entry, EntryKind, NamePart, Planned, Profile, Skipped, Standard, Want, field_label,
     parse_date, plan, search, wipe_string,
@@ -52,6 +51,7 @@ pub use scripts::{
 pub use session::{Built, Session};
 pub use style::FieldStyle;
 pub use traits::{ScriptTrait, script_traits};
+pub use watermark::{WatermarkPlacement, place_watermark};
 pub use xfa::{Xfa, XfaScript, xfa};
 
 /// Field flags (ISO 32000-2, tables 226, 229, 231 and 233).

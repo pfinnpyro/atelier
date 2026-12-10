@@ -29,10 +29,7 @@ impl Viewer {
                     "Expand views sidebar"
                 };
                 if ui
-                    .add_enabled(
-                        have_document,
-                        Icon::SidebarRight.button().selected(wide),
-                    )
+                    .add_enabled(have_document, Icon::SidebarRight.button().selected(wide))
                     .on_hover_text(label)
                     .clicked()
                 {

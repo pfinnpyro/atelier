@@ -78,9 +78,13 @@ impl Icon {
             Self::Up => egui::include_image!("../assets/icons/up.svg"),
             Self::Down => egui::include_image!("../assets/icons/down.svg"),
             Self::StapleTopLeft => egui::include_image!("../assets/icons/staple-top-left.svg"),
-            Self::StapleBottomLeft => egui::include_image!("../assets/icons/staple-bottom-left.svg"),
+            Self::StapleBottomLeft => {
+                egui::include_image!("../assets/icons/staple-bottom-left.svg")
+            }
             Self::StapleTopRight => egui::include_image!("../assets/icons/staple-top-right.svg"),
-            Self::StapleBottomRight => egui::include_image!("../assets/icons/staple-bottom-right.svg"),
+            Self::StapleBottomRight => {
+                egui::include_image!("../assets/icons/staple-bottom-right.svg")
+            }
             Self::StapleDualLeft => egui::include_image!("../assets/icons/staple-dual-left.svg"),
         };
         let label = match self {

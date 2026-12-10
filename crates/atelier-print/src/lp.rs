@@ -32,7 +32,11 @@ unsafe extern "C" {
         info: *mut c_void,
         name: *const c_char,
     ) -> *mut c_void;
-    fn cupsGetOption(name: *const c_char, num_options: c_int, options: *const c_void) -> *const c_char;
+    fn cupsGetOption(
+        name: *const c_char,
+        num_options: c_int,
+        options: *const c_void,
+    ) -> *const c_char;
     fn ippGetCount(attr: *mut c_void) -> c_int;
     fn ippGetInteger(attr: *mut c_void, index: c_int) -> c_int;
     fn cupsFreeDestInfo(info: *mut c_void);
@@ -83,7 +87,11 @@ pub fn queue_status(printer: &str) -> Result<String, String> {
         }
         let option = |key: &CStr| {
             let p = cupsGetOption(key.as_ptr(), (*dest).num_options, (*dest).options);
-            if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
+            if p.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(p).to_string_lossy().into_owned()
+            }
         };
         let accepting = option(c"printer-is-accepting-jobs");
         let state = option(c"printer-state");
@@ -92,8 +100,19 @@ pub fn queue_status(printer: &str) -> Result<String, String> {
         if accepting.eq_ignore_ascii_case("false") {
             return Err("Queue is rejecting jobs".into());
         }
-        if let Some(reason) = reasons.split(',').map(str::trim).find(|r| r.ends_with("-error") ||
-            matches!(*r, "offline" | "paused" | "media-jam" | "media-empty" | "door-open" | "toner-empty" | "shutdown")) {
+        if let Some(reason) = reasons.split(',').map(str::trim).find(|r| {
+            r.ends_with("-error")
+                || matches!(
+                    *r,
+                    "offline"
+                        | "paused"
+                        | "media-jam"
+                        | "media-empty"
+                        | "door-open"
+                        | "toner-empty"
+                        | "shutdown"
+                )
+        }) {
             return Err(reason.replace('-', " "));
         }
         match state.as_str() {
@@ -136,9 +155,7 @@ pub fn capabilities(printer: &str) -> Capabilities {
                 raw_values
                     .split_whitespace()
                     .map(|value| value.trim_start_matches('*').to_string())
-                    .filter(|value| {
-                        !value.is_empty() && !value.eq_ignore_ascii_case("none")
-                    }),
+                    .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("none")),
             );
         }
         if name.contains("punch") {
@@ -149,9 +166,7 @@ pub fn capabilities(printer: &str) -> Capabilities {
         }
         if name.contains("colormodel") || name.contains("color") {
             capabilities.color = Some(
-                !values.contains("gray")
-                    || values.contains("rgb")
-                    || values.contains("color"),
+                !values.contains("gray") || values.contains("rgb") || values.contains("color"),
             );
         }
         if ["inputslot", "mediasource", "tray", "bin"]
@@ -253,25 +268,21 @@ fn cups_capabilities(printer: &str) -> Capabilities {
         let attr = if info.is_null() {
             std::ptr::null_mut()
         } else {
-            cupsFindDestSupported(
-                std::ptr::null_mut(),
-                dest,
-                info,
-                finishings.as_ptr(),
-            )
+            cupsFindDestSupported(std::ptr::null_mut(), dest, info, finishings.as_ptr())
         };
         let mut result = Capabilities::default();
         if !info.is_null() {
-            let pin = cupsFindDestSupported(std::ptr::null_mut(), dest, info, c"job-password".as_ptr());
-            result.secure_release = !pin.is_null() && ippGetCount(pin) > 0 && ippGetInteger(pin, 0) > 0;
+            let pin =
+                cupsFindDestSupported(std::ptr::null_mut(), dest, info, c"job-password".as_ptr());
+            result.secure_release =
+                !pin.is_null() && ippGetCount(pin) > 0 && ippGetInteger(pin, 0) > 0;
         }
         if !attr.is_null() {
             let count = ippGetCount(attr);
             for index in 0..count {
                 let code = ippGetInteger(attr, index);
-                if let Some((_, label)) = STANDARD_FINISHINGS
-                    .iter()
-                    .find(|(value, _)| *value == code)
+                if let Some((_, label)) =
+                    STANDARD_FINISHINGS.iter().find(|(value, _)| *value == code)
                 {
                     let label = (*label).to_string();
                     if label.to_ascii_lowercase().contains("punch") {

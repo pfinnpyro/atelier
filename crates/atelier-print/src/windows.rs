@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDCW, CreateFontW, CreatePen, CreateSolidBrush,
-    DEVMODEW, DIB_RGB_COLORS, DM_COLLATE, DM_COLOR, DM_COPIES, DM_DEFAULTSOURCE, DM_DUPLEX, DM_IN_BUFFER,
-    DM_IN_PROMPT, DM_ORIENTATION, DM_OUT_BUFFER, DMCOLOR_COLOR, DMCOLOR_MONOCHROME,
+    DEVMODEW, DIB_RGB_COLORS, DM_COLLATE, DM_COLOR, DM_COPIES, DM_DEFAULTSOURCE, DM_DUPLEX,
+    DM_IN_BUFFER, DM_IN_PROMPT, DM_ORIENTATION, DM_OUT_BUFFER, DMCOLOR_COLOR, DMCOLOR_MONOCHROME,
     DMDUP_HORIZONTAL, DMDUP_SIMPLEX, DMDUP_VERTICAL, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT,
     DeleteDC, DeleteObject, Ellipse, FW_NORMAL, FillRect, GetDeviceCaps, GetStockObject, HALFTONE,
     HDC, HGDIOBJ, HORZRES, IntersectClipRect, LOGPIXELSX, LOGPIXELSY, LineTo, MoveToEx, NULL_BRUSH,
@@ -24,14 +24,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     RestoreDC, SRCCOPY, SaveDC, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode,
     SetTextColor, StretchDIBits, TRANSPARENT, TextOutW, VERTRES,
 };
+use windows_sys::Win32::Graphics::Printing::PrintTicket::{
+    PTCloseProvider, PTConvertDevModeToPrintTicket, PTConvertPrintTicketToDevMode,
+    PTGetPrintCapabilities, PTMergeAndValidatePrintTicket, PTOpenProvider, PTReleaseMemory,
+    kPTJobScope, kUserDefaultDevmode,
+};
 use windows_sys::Win32::Graphics::Printing::{
     ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW,
     PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_4W,
-};
-use windows_sys::Win32::Graphics::Printing::PrintTicket::{
-    PTCloseProvider, PTConvertDevModeToPrintTicket, PTConvertPrintTicketToDevMode,
-    PTGetPrintCapabilities, PTMergeAndValidatePrintTicket,
-    PTOpenProvider, PTReleaseMemory, kPTJobScope, kUserDefaultDevmode,
 };
 use windows_sys::Win32::Storage::Xps::{
     AbortDoc, DC_BINNAMES, DC_COLORDEVICE, DC_DUPLEX, DC_STAPLE, DOCINFOW, DeviceCapabilitiesW,
@@ -350,9 +350,7 @@ pub fn capabilities(printer: &str) -> Capabilities {
 }
 
 fn staple_position_code(position: &str) -> Option<i32> {
-    let position = position
-        .to_ascii_lowercase()
-        .replace([' ', '_', '-'], "");
+    let position = position.to_ascii_lowercase().replace([' ', '_', '-'], "");
     if position == "stapledualleft" {
         Some(24)
     } else if position == "stapledualtop" {
@@ -451,23 +449,36 @@ fn standard_print_ticket_option(code: i32) -> Option<(&'static str, &'static str
 }
 
 fn print_ticket_option(name: &[u16], code: i32) -> Option<(String, String)> {
-    let printer = String::from_utf16_lossy(&name[..name.iter().position(|c| *c == 0).unwrap_or(name.len())]);
-    if let Some(option) = print_schema_finishings(&printer).0.into_iter().find(|(_, option)| {
-        staple_position_code(option).map_or_else(
-            || schema_option_code(option) == code,
-            |known_code| known_code == code,
-        )
-    }) {
+    let printer =
+        String::from_utf16_lossy(&name[..name.iter().position(|c| *c == 0).unwrap_or(name.len())]);
+    if let Some(option) = print_schema_finishings(&printer)
+        .0
+        .into_iter()
+        .find(|(_, option)| {
+            staple_position_code(option).map_or_else(
+                || schema_option_code(option) == code,
+                |known_code| known_code == code,
+            )
+        })
+    {
         return Some(option);
     }
     standard_print_ticket_option(code).map(|(feature, option)| (feature.into(), option.into()))
 }
 
-fn print_ticket_devmode(name: &[u16], base: &DevMode, finishings: &[i32]) -> Result<DevMode, String> {
-    let requested = finishings.iter().map(|code| {
-        print_ticket_option(name, *code)
-            .ok_or_else(|| format!("The driver has no PrintTicket option for finishing {code}."))
-    }).collect::<Result<Vec<_>, _>>()?;
+fn print_ticket_devmode(
+    name: &[u16],
+    base: &DevMode,
+    finishings: &[i32],
+) -> Result<DevMode, String> {
+    let requested = finishings
+        .iter()
+        .map(|code| {
+            print_ticket_option(name, *code).ok_or_else(|| {
+                format!("The driver has no PrintTicket option for finishing {code}.")
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut features = String::new();
     for (feature, option) in &requested {
         features.push_str(&format!(
@@ -484,8 +495,7 @@ fn print_ticket_devmode(name: &[u16], base: &DevMode, finishings: &[i32]) -> Res
         let delta = SHCreateMemStream(xml.as_ptr(), xml.len() as u32);
         let base_ticket = SHCreateMemStream(std::ptr::null(), 0);
         let merged = SHCreateMemStream(std::ptr::null(), 0);
-        if delta.is_null() || base_ticket.is_null() || merged.is_null()
-            || IStream_Reset(delta) < 0
+        if delta.is_null() || base_ticket.is_null() || merged.is_null() || IStream_Reset(delta) < 0
         {
             for stream in [delta, base_ticket, merged] {
                 if !stream.is_null() {
@@ -500,7 +510,9 @@ fn print_ticket_devmode(name: &[u16], base: &DevMode, finishings: &[i32]) -> Res
             release_stream(delta);
             release_stream(base_ticket);
             release_stream(merged);
-            return Err(format!("Could not open the PrintTicket provider ({opened:#010x})."));
+            return Err(format!(
+                "Could not open the PrintTicket provider ({opened:#010x})."
+            ));
         }
         let base_result = PTConvertDevModeToPrintTicket(
             provider,
@@ -547,8 +559,10 @@ fn print_ticket_devmode(name: &[u16], base: &DevMode, finishings: &[i32]) -> Res
             if stream.is_null() {
                 false
             } else {
-                let converted = PTConvertDevModeToPrintTicket(provider, size, ptr, kPTJobScope, stream);
-                let kept = converted >= 0 && IStream_Reset(stream) >= 0
+                let converted =
+                    PTConvertDevModeToPrintTicket(provider, size, ptr, kPTJobScope, stream);
+                let kept = converted >= 0
+                    && IStream_Reset(stream) >= 0
                     && ticket_keeps_options(&stream_bytes(stream), &requested);
                 release_stream(stream);
                 kept
@@ -565,7 +579,9 @@ fn print_ticket_devmode(name: &[u16], base: &DevMode, finishings: &[i32]) -> Res
                 PTReleaseMemory(ptr.cast());
             }
             if result < 0 {
-                return Err(format!("The driver rejected the finishing settings ({result:#010x})."));
+                return Err(format!(
+                    "The driver rejected the finishing settings ({result:#010x})."
+                ));
             }
             return Err("The driver did not confirm the selected finishing options.".into());
         }
@@ -586,18 +602,30 @@ fn print_ticket_devmode(name: &[u16], base: &DevMode, finishings: &[i32]) -> Res
 }
 
 fn ticket_keeps_options(xml: &[u8], requested: &[(String, String)]) -> bool {
-    const FRAMEWORK: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
-    const KEYWORDS: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords";
-    let Some(doc) = std::str::from_utf8(xml).ok().and_then(|s| roxmltree::Document::parse(s).ok()) else {
+    const FRAMEWORK: &str =
+        "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
+    const KEYWORDS: &str =
+        "http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords";
+    let Some(doc) = std::str::from_utf8(xml)
+        .ok()
+        .and_then(|s| roxmltree::Document::parse(s).ok())
+    else {
         return false;
     };
     let matches = |node: roxmltree::Node, tag: &str, name: &str| {
-        node.has_tag_name((FRAMEWORK, tag)) && node.attribute("name").and_then(|q| q.split_once(':'))
-            .is_some_and(|(prefix, local)| local == name && node.lookup_namespace_uri(Some(prefix)) == Some(KEYWORDS))
+        node.has_tag_name((FRAMEWORK, tag))
+            && node
+                .attribute("name")
+                .and_then(|q| q.split_once(':'))
+                .is_some_and(|(prefix, local)| {
+                    local == name && node.lookup_namespace_uri(Some(prefix)) == Some(KEYWORDS)
+                })
     };
-    requested.iter().all(|(feature, option)| doc.root_element().children().any(|f|
-        matches(f, "Feature", feature) && f.children().any(|o| matches(o, "Option", option))
-    ))
+    requested.iter().all(|(feature, option)| {
+        doc.root_element().children().any(|f| {
+            matches(f, "Feature", feature) && f.children().any(|o| matches(o, "Option", option))
+        })
+    })
 }
 
 unsafe fn release_stream(stream: *mut core::ffi::c_void) {
@@ -613,7 +641,10 @@ unsafe fn release_stream(stream: *mut core::ffi::c_void) {
 fn queue_staple_round_trip() {
     let printer = std::env::var("ATELIER_TEST_STAPLE_QUEUE").unwrap();
     let caps = capabilities(&printer);
-    let expected: usize = std::env::var("ATELIER_TEST_STAPLE_COUNT").unwrap().parse().unwrap();
+    let expected: usize = std::env::var("ATELIER_TEST_STAPLE_COUNT")
+        .unwrap()
+        .parse()
+        .unwrap();
     assert_eq!(caps.staple_finishings.len(), expected, "{printer}");
     assert!(DevMode::starting(&printer, &wide(&printer)).is_some());
     for (code, label) in caps.staple_finishings {
@@ -677,14 +708,25 @@ fn print_schema_finishings(
     let Ok(document) = roxmltree::Document::parse(std::str::from_utf8(&xml).unwrap_or("")) else {
         return (staple, punch, fold, binding, false);
     };
-    const FRAMEWORK: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
-    for feature in document.descendants().filter(|n| n.has_tag_name((FRAMEWORK, "Feature"))) {
-        let Some(feature_name) = feature.attribute("name").and_then(|s| s.rsplit(':').next()) else {
+    const FRAMEWORK: &str =
+        "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
+    for feature in document
+        .descendants()
+        .filter(|n| n.has_tag_name((FRAMEWORK, "Feature")))
+    {
+        let Some(feature_name) = feature.attribute("name").and_then(|s| s.rsplit(':').next())
+        else {
             continue;
         };
         let feature_kind = feature_name.to_ascii_lowercase();
-        for node in feature.children().filter(|n| n.has_tag_name((FRAMEWORK, "Option"))) {
-            if node.attribute("constrained").is_some_and(|s| s.rsplit(':').next() != Some("None")) {
+        for node in feature
+            .children()
+            .filter(|n| n.has_tag_name((FRAMEWORK, "Option")))
+        {
+            if node
+                .attribute("constrained")
+                .is_some_and(|s| s.rsplit(':').next() != Some("None"))
+            {
                 continue;
             }
             let Some(name) = node.attribute("name") else {
@@ -704,9 +746,8 @@ fn print_schema_finishings(
             {
                 let Some(code) = punch_position_code(&option).or_else(|| {
                     let lower = option.to_ascii_lowercase();
-                    (lower.contains("punch") || lower.contains("hole")).then(|| {
-                        schema_option_code(&option)
-                    })
+                    (lower.contains("punch") || lower.contains("hole"))
+                        .then(|| schema_option_code(&option))
                 }) else {
                     continue;
                 };
@@ -735,11 +776,22 @@ fn print_schema_finishings(
 }
 
 fn has_secure_release(doc: &roxmltree::Document<'_>) -> bool {
-    const FRAMEWORK: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
+    const FRAMEWORK: &str =
+        "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
     fn local(node: roxmltree::Node<'_, '_>) -> String {
-        node.attribute("name").unwrap_or("").rsplit(':').next().unwrap_or("").to_ascii_lowercase()
+        node.attribute("name")
+            .unwrap_or("")
+            .rsplit(':')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
     }
-    let secure = |s: &str| matches!(s, "secureprint" | "privateprint" | "pintoprint" | "securejob");
+    let secure = |s: &str| {
+        matches!(
+            s,
+            "secureprint" | "privateprint" | "pintoprint" | "securejob"
+        )
+    };
     doc.descendants().any(|node| {
         if node.has_tag_name((FRAMEWORK, "ParameterDef")) {
             return local(node) == "jobsimplesecureprint";
@@ -748,14 +800,25 @@ fn has_secure_release(doc: &roxmltree::Document<'_>) -> bool {
             return false;
         }
         let feature = local(node);
-        node.children().filter(|o| o.has_tag_name((FRAMEWORK, "Option"))).any(|o| {
-            if o.attribute("constrained").is_some_and(|c| c.rsplit(':').next() != Some("None")) {
-                return false;
-            }
-            let option = local(o);
-            secure(&option) || (matches!(feature.as_str(), "jobpasscode" | "jobsecureprint" | "jobsimplesecureprint" | "jobpinprinting" | "secureprint")
-                && matches!(option.as_str(), "on" | "enabled" | "true" | "pin"))
-        })
+        node.children()
+            .filter(|o| o.has_tag_name((FRAMEWORK, "Option")))
+            .any(|o| {
+                if o.attribute("constrained")
+                    .is_some_and(|c| c.rsplit(':').next() != Some("None"))
+                {
+                    return false;
+                }
+                let option = local(o);
+                secure(&option)
+                    || (matches!(
+                        feature.as_str(),
+                        "jobpasscode"
+                            | "jobsecureprint"
+                            | "jobsimplesecureprint"
+                            | "jobpinprinting"
+                            | "secureprint"
+                    ) && matches!(option.as_str(), "on" | "enabled" | "true" | "pin"))
+            })
     })
 }
 
@@ -763,13 +826,21 @@ fn has_secure_release(doc: &roxmltree::Document<'_>) -> bool {
 #[test]
 fn secure_release_requires_a_job_release_capability() {
     let reports = |inner: &str| {
-        let xml = format!(r#"<PrintCapabilities xmlns="http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework">{inner}</PrintCapabilities>"#);
+        let xml = format!(
+            r#"<PrintCapabilities xmlns="http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework">{inner}</PrintCapabilities>"#
+        );
         has_secure_release(&roxmltree::Document::parse(&xml).unwrap())
     };
-    assert!(reports(r#"<Feature name="v:JobPasscode"><Option name="k:On" constrained="k:None"/></Feature>"#));
+    assert!(reports(
+        r#"<Feature name="v:JobPasscode"><Option name="k:On" constrained="k:None"/></Feature>"#
+    ));
     assert!(reports(r#"<ParameterDef name="x:JobSimpleSecurePrint"/>"#));
-    assert!(reports(r#"<Feature name="x:JobType"><Option name="x:PrivatePrint"/></Feature>"#));
-    assert!(!reports(r#"<Feature name="v:JobPasscode"><Option name="k:On" constrained="k:DeviceSettings"/><Option name="k:Off"/></Feature>"#));
+    assert!(reports(
+        r#"<Feature name="x:JobType"><Option name="x:PrivatePrint"/></Feature>"#
+    ));
+    assert!(!reports(
+        r#"<Feature name="v:JobPasscode"><Option name="k:On" constrained="k:DeviceSettings"/><Option name="k:Off"/></Feature>"#
+    ));
     assert!(!reports(r#"<ParameterDef name="x:DocumentUserPassword"/>"#));
 }
 
@@ -782,9 +853,7 @@ fn is_no_finish_option(option: &str) -> bool {
 }
 
 fn punch_position_code(position: &str) -> Option<i32> {
-    let position = position
-        .to_ascii_lowercase()
-        .replace([' ', '_', '-'], "");
+    let position = position.to_ascii_lowercase().replace([' ', '_', '-'], "");
     Some(match position.as_str() {
         "punch" | "holepunch" => 5,
         "punchtopleft" | "holepunchtopleft" => 70,
@@ -843,7 +912,8 @@ unsafe fn stream_bytes(stream: *mut core::ffi::c_void) -> Vec<u8> {
 
 fn bin_names(name: &[u16]) -> Vec<String> {
     const NAME_LENGTH: usize = 24;
-    let count = unsafe { DeviceCapabilitiesW(name.as_ptr(), null(), DC_BINNAMES, null_mut(), null()) };
+    let count =
+        unsafe { DeviceCapabilitiesW(name.as_ptr(), null(), DC_BINNAMES, null_mut(), null()) };
     if count <= 0 {
         return Vec::new();
     }
@@ -912,7 +982,8 @@ impl Drop for Dc {
 pub fn paper(printer: &str) -> Option<Paper> {
     let name = wide(printer);
     let mut dm = DevMode::starting(printer, &name)?;
-    dm.set_orientation(false);
+    // SAFETY: `dm` owns a valid DEVMODE buffer returned by the printer driver.
+    unsafe { dm.set_orientation(false) };
     let dm = dm.merged(&name).unwrap_or(dm);
     let dc = Dc::create(&name, &dm)?;
     Some(dc.paper().0)
@@ -942,8 +1013,11 @@ fn job_settings(options: &Options, name: &[u16], landscape: bool) -> Result<DevM
     let printer = &options.printer;
     let mut dm = DevMode::starting(printer, name)
         .ok_or_else(|| format!("Could not open the printer “{printer}”."))?;
-    dm.apply(options);
-    dm.set_orientation(landscape);
+    // SAFETY: `dm` owns a valid DEVMODE buffer returned by the printer driver.
+    unsafe {
+        dm.apply(options);
+        dm.set_orientation(landscape);
+    }
     let dm = dm
         .merged(name)
         .ok_or_else(|| format!("“{printer}” would not take the settings for this job."))?;
@@ -1341,8 +1415,12 @@ fn band_bgr(
         if halftone {
             let x = index % w;
             let y = row0 + index / w;
-            let threshold = [[0u32, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
-                [y % 4][x % 4]
+            let threshold = [
+                [0u32, 8, 2, 10],
+                [12, 4, 14, 6],
+                [3, 11, 1, 9],
+                [15, 7, 13, 5],
+            ][y % 4][x % 4]
                 * 16
                 + 8;
             r = if r * 256 / 255 > threshold { 255 } else { 0 };

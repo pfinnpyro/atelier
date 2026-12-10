@@ -73,7 +73,11 @@ impl QueueProfile {
         if cfg!(windows) && paper.is_none() {
             return Err("Could not open the printer driver for rendering".into());
         }
-        Ok(Self { status, paper, caps: atelier_print::capabilities(name) })
+        Ok(Self {
+            status,
+            paper,
+            caps: atelier_print::capabilities(name),
+        })
     }
 }
 
@@ -185,7 +189,10 @@ impl PrintDialog {
     }
 
     fn selected_profile(&self) -> Option<&QueueProfile> {
-        self.profiles.get(&self.printers.get(self.printer)?.name)?.as_ref().ok()
+        self.profiles
+            .get(&self.printers.get(self.printer)?.name)?
+            .as_ref()
+            .ok()
     }
 
     fn refresh_queues(&mut self, ctx: &egui::Context) {
@@ -203,11 +210,17 @@ impl PrintDialog {
         let names = Arc::new(Mutex::new(self.printers.clone().into_iter()));
         for _ in 0..self.printers.len().min(4) {
             let (send, names, ctx) = (send.clone(), names.clone(), ctx.clone());
-            std::thread::spawn(move || loop {
-                let Some(p) = names.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
-                let profile = QueueProfile::read(&p.name);
-                if send.send((p.name, profile)).is_err() { break; }
-                ctx.request_repaint();
+            std::thread::spawn(move || {
+                loop {
+                    let Some(p) = names.lock().unwrap_or_else(|e| e.into_inner()).next() else {
+                        break;
+                    };
+                    let profile = QueueProfile::read(&p.name);
+                    if send.send((p.name, profile)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
             });
         }
     }
@@ -216,27 +229,47 @@ impl PrintDialog {
         let Some(checks) = &self.checks else { return };
         let mut selected_changed = false;
         for (name, profile) in checks.try_iter() {
-            selected_changed |= self.printers.get(self.printer).is_some_and(|p| p.name == name);
+            selected_changed |= self
+                .printers
+                .get(self.printer)
+                .is_some_and(|p| p.name == name);
             self.profiles.insert(name, profile);
         }
         if self.profiles.len() == self.printers.len() {
             self.checks = None;
         }
         if self.choose_available
-            && self.printers.get(self.printer).is_some_and(|p| matches!(self.profiles.get(&p.name), Some(Err(_))))
-            && let Some(i) = self.printers.iter().position(|p| matches!(self.profiles.get(&p.name), Some(Ok(_))))
+            && self
+                .printers
+                .get(self.printer)
+                .is_some_and(|p| matches!(self.profiles.get(&p.name), Some(Err(_))))
+            && let Some(i) = self
+                .printers
+                .iter()
+                .position(|p| matches!(self.profiles.get(&p.name), Some(Ok(_))))
         {
             self.select_printer(i);
         } else if selected_changed {
-            let previous = (!self.choose_available).then(|| (self.tray.clone(), self.finishing.clone()));
+            let previous =
+                (!self.choose_available).then(|| (self.tray.clone(), self.finishing.clone()));
             self.select_printer(self.printer);
             if let Some((tray, finishing)) = previous {
                 self.tray = tray.filter(|t| self.caps.trays.contains(t));
-                self.finishing = finishing.into_iter().filter(|v| {
-                    [&self.caps.staple_finishings, &self.caps.punch_finishings,
-                     &self.caps.binding_finishings, &self.caps.fold_finishings, &self.caps.other_finishings]
-                        .into_iter().flatten().any(|(code, _)| code == v)
-                }).collect();
+                self.finishing = finishing
+                    .into_iter()
+                    .filter(|v| {
+                        [
+                            &self.caps.staple_finishings,
+                            &self.caps.punch_finishings,
+                            &self.caps.binding_finishings,
+                            &self.caps.fold_finishings,
+                            &self.caps.other_finishings,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|(code, _)| code == v)
+                    })
+                    .collect();
             }
         }
     }
@@ -474,9 +507,13 @@ impl Viewer {
         };
         let name = quick.printers[default].name.clone();
         match QueueProfile::read(&name) {
-            Ok(profile) => { quick.profiles.insert(name, Ok(profile)); }
+            Ok(profile) => {
+                quick.profiles.insert(name, Ok(profile));
+            }
             Err(reason) => {
-                self.error = Some(format!("{name}: {reason}. Open Print to choose another queue."));
+                self.error = Some(format!(
+                    "{name}: {reason}. Open Print to choose another queue."
+                ));
                 return;
             }
         }
@@ -896,8 +933,13 @@ impl Viewer {
                                     Some(Err(reason)) => format!("{label} — {reason}"),
                                     None => format!("{label} — Checking…"),
                                 };
-                                if ui.add_enabled(matches!(status, Some(Ok(_))),
-                                    egui::Button::selectable(i == d.printer, label)).clicked() {
+                                if ui
+                                    .add_enabled(
+                                        matches!(status, Some(Ok(_))),
+                                        egui::Button::selectable(i == d.printer, label),
+                                    )
+                                    .clicked()
+                                {
                                     pick = Some(i);
                                 }
                             }
@@ -911,7 +953,10 @@ impl Viewer {
                     }
                     if cfg!(windows)
                         && ui
-                            .add_enabled(d.selected_profile().is_some(), crate::icons::Icon::Settings.button().small())
+                            .add_enabled(
+                                d.selected_profile().is_some(),
+                                crate::icons::Icon::Settings.button().small(),
+                            )
                             .on_hover_text(
                                 "The printer's own settings. What you choose there is kept \
                                  for this printer's jobs.",
@@ -943,9 +988,15 @@ impl Viewer {
                 if let Some(printer) = d.printers.get(d.printer) {
                     ui.label("Queue status");
                     match d.profiles.get(&printer.name) {
-                        Some(Ok(p)) => { ui.label(&p.status); }
-                        Some(Err(reason)) => { ui.colored_label(WARN, reason); }
-                        None => { ui.label("Checking…"); }
+                        Some(Ok(p)) => {
+                            ui.label(&p.status);
+                        }
+                        Some(Err(reason)) => {
+                            ui.colored_label(WARN, reason);
+                        }
+                        None => {
+                            ui.label("Checking…");
+                        }
                     }
                     ui.end_row();
                 }
@@ -967,11 +1018,7 @@ impl Viewer {
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut d.tray, None, "Printer default");
                             for tray in &d.caps.trays {
-                                ui.selectable_value(
-                                    &mut d.tray,
-                                    Some(tray.clone()),
-                                    tray,
-                                );
+                                ui.selectable_value(&mut d.tray, Some(tray.clone()), tray);
                             }
                         });
                     ui.end_row();
@@ -1036,15 +1083,15 @@ impl Viewer {
                         let color_available = d.caps.color != Some(false);
                         let color_clicked = ui
                             .add_enabled(
-                            color_available,
-                            egui::Button::selectable(d.color, "Colour"),
-                        )
-                        .on_hover_text(if color_available {
-                            "Print in colour"
-                        } else {
-                            "Unavailable: this printer reports black-and-white-only output"
-                        })
-                        .clicked();
+                                color_available,
+                                egui::Button::selectable(d.color, "Colour"),
+                            )
+                            .on_hover_text(if color_available {
+                                "Print in colour"
+                            } else {
+                                "Unavailable: this printer reports black-and-white-only output"
+                            })
+                            .clicked();
                         if color_clicked {
                             d.color = true;
                         }
@@ -1158,7 +1205,6 @@ impl Viewer {
                         for n in PER_SHEET {
                             ui.selectable_value(&mut d.advanced.per_sheet, n, per_sheet_label(n));
                         }
-
                     });
                 ui.end_row();
                 ui.label("Copies in N-up");
@@ -1363,9 +1409,7 @@ impl Viewer {
 
     fn print_finishing(&mut self, ui: &mut egui::Ui) {
         let caps = &self.print.caps;
-        ui.label(
-            RichText::new("Capabilities reported by the selected printer").strong(),
-        );
+        ui.label(RichText::new("Capabilities reported by the selected printer").strong());
         ui.add_space(6.0);
         let capability = |ui: &mut egui::Ui, name: &str, value: Option<bool>| {
             ui.horizontal(|ui| {
@@ -1399,10 +1443,14 @@ impl Viewer {
             };
         if !caps.staple_finishings.is_empty() {
             ui.label("Staple position");
-            let is_staple = |value: &i32| caps.staple_finishings.iter().any(|(code, _)| code == value);
+            let is_staple =
+                |value: &i32| caps.staple_finishings.iter().any(|(code, _)| code == value);
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .selectable_label(!self.print.finishing.iter().any(is_staple), "Driver default")
+                    .selectable_label(
+                        !self.print.finishing.iter().any(is_staple),
+                        "Driver default",
+                    )
                     .clicked()
                 {
                     self.print.finishing.retain(|value| !is_staple(value));
@@ -1417,14 +1465,12 @@ impl Viewer {
                                     selected,
                                     icon.image().tint(ui.visuals().text_color()),
                                 )
-                                    .min_size(Vec2::splat(38.0)),
+                                .min_size(Vec2::splat(38.0)),
                             )
                             .on_hover_text(label)
                             .clicked()
                         {
-                            self.print
-                                .finishing
-                                .retain(|value| !is_staple(value));
+                            self.print.finishing.retain(|value| !is_staple(value));
                             self.print.finishing.push(*code);
                         }
                         ui.label(RichText::new(label).small());
@@ -1459,14 +1505,12 @@ impl Viewer {
         capability(ui, "Punching", caps.punching);
         ui.add_space(8.0);
         ui.label(
-            RichText::new(
-                if cfg!(windows) {
-                    "Windows applies finishing through the selected queue’s driver. \
+            RichText::new(if cfg!(windows) {
+                "Windows applies finishing through the selected queue’s driver. \
                      Open the printer options gear on General for driver settings."
-                } else {
-                    "Finishing selections are sent to the selected CUPS queue."
-                },
-            )
+            } else {
+                "Finishing selections are sent to the selected CUPS queue."
+            })
             .small()
             .weak(),
         );
@@ -1491,8 +1535,8 @@ impl Viewer {
                             .text(format!("Sending side {} of {total}", (done + 1).min(total))),
                     );
                 } else {
-                    let can =
-                        self.print.selected_profile().is_some() && self.print.pages(current, count).is_ok();
+                    let can = self.print.selected_profile().is_some()
+                        && self.print.pages(current, count).is_ok();
                     let print =
                         egui::Button::new(RichText::new("Print").strong().color(Color32::WHITE))
                             .fill(ui.visuals().selection.bg_fill)

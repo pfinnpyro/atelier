@@ -1278,9 +1278,7 @@ pub fn watermark_content_size(watermark: &Watermark) -> Result<(f64, f64), Strin
     let x_step = watermark.horizontal_step.max(0.0);
     let y_step = watermark.vertical_step.max(0.0);
     Ok((
-        line_width * horizontal as f64
-            + x_step * horizontal.saturating_sub(1) as f64
-            + 8.0,
+        line_width * horizontal as f64 + x_step * horizontal.saturating_sub(1) as f64 + 8.0,
         size * 1.35 * line_count.max(1) as f64 * vertical as f64
             + y_step * vertical.saturating_sub(1) as f64
             + 4.0,
@@ -1294,16 +1292,16 @@ pub fn watermark_tile(watermark: &Watermark) -> Result<Pdf, String> {
         (Some(text), None)
             if !text.trim().is_empty()
                 && text.chars().count() <= 256
-                    && !text.chars().any(|c| c.is_control() && c != '\n')
+                && !text.chars().any(|c| c.is_control() && c != '\n')
                 && !watermark.font.trim().is_empty() =>
         {
-                let size = watermark.font_size.clamp(6.0, 256.0);
+            let size = watermark.font_size.clamp(6.0, 256.0);
             let style = Rc::new(Char {
                 font: watermark.font.clone(),
-                    size,
-                    bold: watermark.bold,
-                    italic: watermark.italic,
-                    underline: watermark.underline,
+                size,
+                bold: watermark.bold,
+                italic: watermark.italic,
+                underline: watermark.underline,
                 color: Some(color(watermark.color)?),
                 back: watermark
                     .background
@@ -1311,77 +1309,75 @@ pub fn watermark_tile(watermark: &Watermark) -> Result<Pdf, String> {
                     .transpose()?,
                 ..Default::default()
             });
-                    let metadata_style = Rc::new(Char {
-                        size: size * 0.65,
-                        ..(*style).clone()
-                    });
-                let horizontal = watermark.repeat_horizontal.clamp(1, 32);
-                let vertical = watermark.repeat_vertical.clamp(1, 32);
-                let x_step = watermark.horizontal_step.max(0.0);
-                let y_step = watermark.vertical_step.max(0.0);
-                let mut runs = Vec::new();
-                for row in 0..vertical {
-                    if row > 0 {
-                        runs.push(Inline::Break(Break::Line));
+            let metadata_style = Rc::new(Char {
+                size: size * 0.65,
+                ..(*style).clone()
+            });
+            let horizontal = watermark.repeat_horizontal.clamp(1, 32);
+            let vertical = watermark.repeat_vertical.clamp(1, 32);
+            let x_step = watermark.horizontal_step.max(0.0);
+            let y_step = watermark.vertical_step.max(0.0);
+            let mut runs = Vec::new();
+            for row in 0..vertical {
+                if row > 0 {
+                    runs.push(Inline::Break(Break::Line));
+                }
+                for column in 0..horizontal {
+                    if column > 0 {
+                        runs.push(Inline::Text(
+                            "\u{00a0}".repeat((x_step / size * 2.0).ceil() as usize),
+                            style.clone(),
+                        ));
                     }
-                    for column in 0..horizontal {
-                        if column > 0 {
-                            runs.push(Inline::Text(
-                                "\u{00a0}".repeat((x_step / size * 2.0).ceil() as usize),
-                                style.clone(),
-                            ));
+                    for (line, value) in text.lines().enumerate() {
+                        if line > 0 {
+                            runs.push(Inline::Break(Break::Line));
                         }
-                        for (line, value) in text.lines().enumerate() {
-                            if line > 0 {
-                                runs.push(Inline::Break(Break::Line));
-                            }
-                            runs.push(Inline::Text(
-                                value.to_string(),
-                                if line == 0 {
-                                    style.clone()
-                                } else {
-                                    metadata_style.clone()
-                                },
-                            ));
-                        }
+                        runs.push(Inline::Text(
+                            value.to_string(),
+                            if line == 0 {
+                                style.clone()
+                            } else {
+                                metadata_style.clone()
+                            },
+                        ));
                     }
                 }
-                let border = Border {
-                    style: BorderStyle::Solid,
-                    width: watermark.stroke_width,
-                    color: color(watermark.border_color)?,
-                    space: 2.0,
-                };
-                let stroke = Border {
-                    color: color(watermark.stroke_color)?,
-                    ..border
-                };
-                let borders = [
-                    if watermark.stroke {
-                        Some(stroke)
-                    } else {
-                        watermark.border_top.then_some(border)
-                    },
-                    if watermark.stroke {
-                        Some(stroke)
-                    } else {
-                        watermark.border_left.then_some(border)
-                    },
-                    if watermark.stroke {
-                        Some(stroke)
-                    } else {
-                        watermark.border_bottom.then_some(border)
-                    },
-                    if watermark.stroke {
-                        Some(stroke)
-                    } else {
-                        watermark.border_right.then_some(border)
-                    },
-                ];
+            }
+            let border = Border {
+                style: BorderStyle::Solid,
+                width: watermark.stroke_width,
+                color: color(watermark.border_color)?,
+                space: 2.0,
+            };
+            let stroke = Border {
+                color: color(watermark.stroke_color)?,
+                ..border
+            };
+            let borders = [
+                if watermark.stroke {
+                    Some(stroke)
+                } else {
+                    watermark.border_top.then_some(border)
+                },
+                if watermark.stroke {
+                    Some(stroke)
+                } else {
+                    watermark.border_left.then_some(border)
+                },
+                if watermark.stroke {
+                    Some(stroke)
+                } else {
+                    watermark.border_bottom.then_some(border)
+                },
+                if watermark.stroke {
+                    Some(stroke)
+                } else {
+                    watermark.border_right.then_some(border)
+                },
+            ];
             let (content_width, content_height) = watermark_content_size(watermark)?;
-            let tile_width = watermark.tile_width.unwrap_or(
-                content_width,
-            );
+            let tile_width = watermark.tile_width.unwrap_or(content_width);
             let tile_height = watermark
                 .tile_height
                 .unwrap_or(content_height.max(size + 4.0));

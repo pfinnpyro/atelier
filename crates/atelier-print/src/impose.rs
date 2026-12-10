@@ -859,7 +859,10 @@ mod tests {
         o.advanced.copies_per_page = true;
         let s = plan(&o, &Paper::LETTER, &src);
         assert_eq!(s.len(), 1);
-        assert_eq!(s[0].slots.iter().map(|slot| slot.page).collect::<Vec<_>>(), vec![0, 0, 0, 0]);
+        assert_eq!(
+            s[0].slots.iter().map(|slot| slot.page).collect::<Vec<_>>(),
+            vec![0, 0, 0, 0]
+        );
     }
 
     #[test]

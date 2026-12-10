@@ -1,11 +1,7 @@
-use atelier_convert::{
-    Watermark, WatermarkBounds, watermark_content_size, watermark_tile,
-};
+use atelier_convert::{Watermark, WatermarkBounds, watermark_content_size, watermark_tile};
 use atelier_form::{WatermarkPlacement, place_watermark};
 use atelier_syntax::Document;
-use eframe::egui::{
-    self, Color32, Pos2, Rect, Vec2,
-};
+use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use std::path::Path;
 
 #[derive(Default)]
@@ -90,71 +86,74 @@ impl WatermarkEditor {
     }
 
     fn installed_fonts() -> Vec<String> {
-            let mut roots = vec![
-                Path::new("C:\\Windows\\Fonts").to_path_buf(),
-                Path::new("/usr/share/fonts").to_path_buf(),
-                Path::new("/usr/local/share/fonts").to_path_buf(),
-                Path::new("/System/Library/Fonts").to_path_buf(),
-                Path::new("/Library/Fonts").to_path_buf(),
-            ];
-            if let Ok(windir) = std::env::var("WINDIR") {
-                roots.push(Path::new(&windir).join("Fonts"));
+        let mut roots = vec![
+            Path::new("C:\\Windows\\Fonts").to_path_buf(),
+            Path::new("/usr/share/fonts").to_path_buf(),
+            Path::new("/usr/local/share/fonts").to_path_buf(),
+            Path::new("/System/Library/Fonts").to_path_buf(),
+            Path::new("/Library/Fonts").to_path_buf(),
+        ];
+        if let Ok(windir) = std::env::var("WINDIR") {
+            roots.push(Path::new(&windir).join("Fonts"));
+        }
+        let mut names = vec![
+            "Arial".to_string(),
+            "Times New Roman".to_string(),
+            "Helvetica".to_string(),
+            "DejaVu Sans".to_string(),
+        ];
+        fn visit(path: &Path, names: &mut Vec<String>, depth: u8) {
+            if depth > 3 {
+                return;
             }
-            let mut names = vec![
-                "Arial".to_string(),
-                "Times New Roman".to_string(),
-                "Helvetica".to_string(),
-                "DejaVu Sans".to_string(),
-            ];
-            fn visit(path: &Path, names: &mut Vec<String>, depth: u8) {
-                if depth > 3 {
-                    return;
-                }
-                let Ok(entries) = std::fs::read_dir(path) else {
-                    return;
-                };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        visit(&path, names, depth + 1);
-                    } else if path.extension().is_some_and(|ext| {
-                        matches!(ext.to_ascii_lowercase().to_str(), Some("ttf" | "otf" | "ttc"))
-                    }) {
-                        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                            let name = stem
-                                .replace('_', " ")
-                                .replace('-', " ")
-                                .trim_end_matches(" Regular")
-                                .trim_end_matches(" Bold")
-                                .trim_end_matches(" Italic")
-                                .to_string();
-                            if !name.is_empty() {
-                                names.push(name);
-                            }
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    visit(&path, names, depth + 1);
+                } else if path.extension().is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().to_str(),
+                        Some("ttf" | "otf" | "ttc")
+                    )
+                }) {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        let name = stem
+                            .replace('_', " ")
+                            .replace('-', " ")
+                            .trim_end_matches(" Regular")
+                            .trim_end_matches(" Bold")
+                            .trim_end_matches(" Italic")
+                            .to_string();
+                        if !name.is_empty() {
+                            names.push(name);
                         }
                     }
                 }
             }
-            for root in roots {
-                visit(&root, &mut names, 0);
-            }
-            names.sort_unstable_by_key(|name| name.to_ascii_lowercase());
-            names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-            names
         }
+        for root in roots {
+            visit(&root, &mut names, 0);
+        }
+        names.sort_unstable_by_key(|name| name.to_ascii_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        names
+    }
 
-        fn metadata(&self, page: usize, page_count: usize) -> Option<String> {
-            let mut values = Vec::new();
-            if self.include_page_number {
-                values.push(format!("Page {}", page + 1));
-            }
-            if self.include_page_count {
-                values.push(format!("of {page_count}"));
-            }
-            if self.include_timestamp {
-                values.push("Generated now".to_string());
-            }
-            (!values.is_empty()).then(|| values.join(" "))
+    fn metadata(&self, page: usize, page_count: usize) -> Option<String> {
+        let mut values = Vec::new();
+        if self.include_page_number {
+            values.push(format!("Page {}", page + 1));
+        }
+        if self.include_page_count {
+            values.push(format!("of {page_count}"));
+        }
+        if self.include_timestamp {
+            values.push("Generated now".to_string());
+        }
+        (!values.is_empty()).then(|| values.join(" "))
     }
 
     fn selected_pages(&self, count: usize) -> Result<Vec<usize>, String> {
@@ -244,7 +243,9 @@ impl super::Viewer {
         };
         let page = self.current_page();
         let Some(open) = &self.open else { return };
-        let Some(page_rect) = open.layout.page_rect(page) else { return };
+        let Some(page_rect) = open.layout.page_rect(page) else {
+            return;
+        };
         let shift = self.centre_shift() as f32;
         let page_rect = Rect::from_min_size(
             origin + Vec2::new(page_rect.x as f32 + shift, page_rect.y as f32),
@@ -340,12 +341,10 @@ impl super::Viewer {
                 let offset = Vec2::new(
                     page_width
                         * (column as f32 * mark.bounds.width as f32
-                            + column as f32 * horizontal_step as f32
-                                / page_width_points as f32),
+                            + column as f32 * horizontal_step as f32 / page_width_points as f32),
                     page_height
                         * (row as f32 * mark.bounds.height as f32
-                            + row as f32 * vertical_step as f32
-                                / page_height_points as f32),
+                            + row as f32 * vertical_step as f32 / page_height_points as f32),
                 );
                 let repeated = r.translate(offset);
                 let center = repeated.center();
@@ -356,10 +355,26 @@ impl super::Viewer {
                 };
                 let mut mesh = egui::Mesh::with_texture(texture.id());
                 mesh.vertices.extend([
-                    egui::epaint::Vertex { pos: rotate(repeated.left_top()), uv: Pos2::new(0.0, 0.0), color: Color32::from_white_alpha(alpha) },
-                    egui::epaint::Vertex { pos: rotate(repeated.right_top()), uv: Pos2::new(1.0, 0.0), color: Color32::from_white_alpha(alpha) },
-                    egui::epaint::Vertex { pos: rotate(repeated.right_bottom()), uv: Pos2::new(1.0, 1.0), color: Color32::from_white_alpha(alpha) },
-                    egui::epaint::Vertex { pos: rotate(repeated.left_bottom()), uv: Pos2::new(0.0, 1.0), color: Color32::from_white_alpha(alpha) },
+                    egui::epaint::Vertex {
+                        pos: rotate(repeated.left_top()),
+                        uv: Pos2::new(0.0, 0.0),
+                        color: Color32::from_white_alpha(alpha),
+                    },
+                    egui::epaint::Vertex {
+                        pos: rotate(repeated.right_top()),
+                        uv: Pos2::new(1.0, 0.0),
+                        color: Color32::from_white_alpha(alpha),
+                    },
+                    egui::epaint::Vertex {
+                        pos: rotate(repeated.right_bottom()),
+                        uv: Pos2::new(1.0, 1.0),
+                        color: Color32::from_white_alpha(alpha),
+                    },
+                    egui::epaint::Vertex {
+                        pos: rotate(repeated.left_bottom()),
+                        uv: Pos2::new(0.0, 1.0),
+                        color: Color32::from_white_alpha(alpha),
+                    },
                 ]);
                 mesh.indices.extend([0, 1, 2, 0, 2, 3]);
                 painter.add(mesh);
@@ -438,19 +453,13 @@ impl super::Viewer {
                             }
                         }
                     });
-                for (value, label) in e
-                    .bounds
-                    .iter_mut()
-                    .zip(["Left", "Top", "Width", "Height"])
-                {
+                for (value, label) in e.bounds.iter_mut().zip(["Left", "Top", "Width", "Height"]) {
                     ui.add(egui::Slider::new(value, 0.0..=1.0).text(label));
                 }
                 ui.horizontal(|ui| {
                     ui.label("Borders");
-                    for (value, label) in e
-                        .borders
-                        .iter_mut()
-                        .zip(["Top", "Bottom", "Left", "Right"])
+                    for (value, label) in
+                        e.borders.iter_mut().zip(["Top", "Bottom", "Left", "Right"])
                     {
                         ui.checkbox(value, label);
                     }
@@ -518,7 +527,9 @@ impl super::Viewer {
     }
 
     fn apply_watermark(&mut self) -> Result<(), String> {
-        let Some(open) = &self.open else { return Err("No PDF is open.".into()) };
+        let Some(open) = &self.open else {
+            return Err("No PDF is open.".into());
+        };
         let count = open.doc.pages().map_err(|e| e.to_string())?.len();
         let pages = self.watermark_editor.selected_pages(count)?;
         let base_mark = self.watermark_editor.watermark();
@@ -536,9 +547,15 @@ impl super::Viewer {
             let vertical_step = mark.vertical_step;
             if let Some(document_page) = open.doc.pages().map_err(|e| e.to_string())?.get(page) {
                 let (page_width, page_height) = if document_page.rotate % 180 == 90 {
-                    (document_page.crop_box.height(), document_page.crop_box.width())
+                    (
+                        document_page.crop_box.height(),
+                        document_page.crop_box.width(),
+                    )
                 } else {
-                    (document_page.crop_box.width(), document_page.crop_box.height())
+                    (
+                        document_page.crop_box.width(),
+                        document_page.crop_box.height(),
+                    )
                 };
                 fit_watermark_bounds(&mut mark, page_width, page_height);
                 mark.tile_width = Some(mark.bounds.width * page_width);
@@ -568,7 +585,11 @@ impl super::Viewer {
             )
             .map_err(|e| e.to_string())?;
         }
-        self.open_bytes(update.to_bytes().map_err(|e| e.to_string())?, "Watermarked.pdf".into(), None);
+        self.open_bytes(
+            update.to_bytes().map_err(|e| e.to_string())?,
+            "Watermarked.pdf".into(),
+            None,
+        );
         Ok(())
     }
 }

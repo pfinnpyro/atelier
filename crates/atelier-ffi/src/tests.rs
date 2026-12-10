@@ -494,7 +494,10 @@ fn watermark_background_respects_form_opacity_on_a_blank_page() {
     .unwrap()
     .pixmap;
     let pixel = rendered.pixel(25, 50 - 1 - 25);
-    assert!(pixel[0] > 240 && (150..=220).contains(&pixel[1]) && (150..=220).contains(&pixel[2]), "{pixel:?}");
+    assert!(
+        pixel[0] > 240 && (150..=220).contains(&pixel[1]) && (150..=220).contains(&pixel[2]),
+        "{pixel:?}"
+    );
 }
 
 #[test]

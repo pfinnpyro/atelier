@@ -41,8 +41,8 @@ mod organize;
 mod page_content;
 mod pages;
 mod print;
-mod proof;
 mod profiles;
+mod proof;
 mod protect;
 #[cfg(test)]
 mod quality_tests;
@@ -66,11 +66,11 @@ enum CanvasTools {
 mod signatures;
 mod tabs;
 mod updates;
+mod watermark;
 mod windows;
 #[cfg(windows)]
 mod windows_identity;
 mod workspace;
-mod watermark;
 
 use form::FormView;
 use inspect::Inspector;

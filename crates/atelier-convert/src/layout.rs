@@ -190,6 +190,7 @@ pub enum VectorOp {
         even_odd: bool,
     },
     Dash(Vec<f64>),
+    #[allow(dead_code)]
     Alpha(u16, u16),
 }
 

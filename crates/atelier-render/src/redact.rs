@@ -797,8 +797,7 @@ impl Rewriter<'_, '_, '_> {
         if !self.path.is_empty()
             && !matches!(
                 op,
-                b"q"
-                    | b"Q"
+                b"q" | b"Q"
                     | b"w"
                     | b"J"
                     | b"j"

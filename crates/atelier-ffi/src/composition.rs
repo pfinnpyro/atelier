@@ -165,7 +165,11 @@ fn apply(update: &mut Update<'_>, mark: &Watermark, pages: &[usize]) -> Outcome<
         let horizontal_step = mark.horizontal_step;
         let vertical_step = mark.vertical_step;
         if let Some(&page_index) = pages.first()
-            && let Some(page) = update.document().pages().map_err(engine_error)?.get(page_index)
+            && let Some(page) = update
+                .document()
+                .pages()
+                .map_err(engine_error)?
+                .get(page_index)
         {
             let (page_width, page_height) = if page.rotate % 180 == 90 {
                 (page.crop_box.height(), page.crop_box.width())
@@ -179,8 +183,8 @@ fn apply(update: &mut Update<'_>, mark: &Watermark, pages: &[usize]) -> Outcome<
         mark.repeat_vertical = 1;
         mark.horizontal_step = 0.0;
         mark.vertical_step = 0.0;
-        let pdf = watermark_tile(&mark)
-            .map_err(|error| (AtelierStatus::ConversionFailed, error))?;
+        let pdf =
+            watermark_tile(&mark).map_err(|error| (AtelierStatus::ConversionFailed, error))?;
         let document = Document::open(pdf.bytes).map_err(engine_error)?;
         let b = &mark.bounds;
         let placement = WatermarkPlacement {
