@@ -277,7 +277,7 @@ fn intake(args: &[String]) -> Result<(), String> {
             },
         )
         .map_err(|_| "cannot render intake page")?;
-        let png = rendered.to_png();
+        let png = rendered.to_png_with_dpi(72.0);
         out.write_all(&png)
             .map_err(|_| "cannot write intake image")?;
     } else {
@@ -1093,7 +1093,7 @@ fn render(doc: &Document, path: &str, args: &[String], out: &mut Out) -> Result<
             (None, _) => format!("{stem}-{n}.png"),
         };
         let pm = &rendered.pixmap;
-        let png = rendered.to_png();
+        let png = rendered.to_png_with_dpi(dpi);
         std::fs::write(&file, png).map_err(|e| format!("cannot write {file}: {e}"))?;
         writeln!(
             out,

@@ -338,20 +338,54 @@ internal sealed class WordPackage(AtelierDocument composition)
         if (table.ColumnCount < 1 || table.Rows.Length == 0 || table.HeaderRows < 0 || table.HeaderRows > table.Rows.Length
             || table.ColumnAlignments is { } alignments && alignments.Length != table.ColumnCount)
             throw new ArgumentException("Invalid Word table dimensions or column alignments.");
-        var weights = table.ColumnWeights ?? Enumerable.Repeat(1.0, table.ColumnCount).ToArray();
-        if (weights.Length != table.ColumnCount || weights.Any(w => w <= 0 || !double.IsFinite(w)))
-            throw new ArgumentException("Use one positive, finite weight per column.");
-        double max = weights.Max();
-        double sum = weights.Sum(w => w / max);
-        var columns = weights.Select(w => width * (w / max) / sum).ToArray();
+        if (!double.IsFinite(table.Indent) || table.Indent < -width || table.Indent > width / 2)
+            throw new ArgumentException("Invalid Word table indent.");
+        double[] columns;
+        if (table.ColumnWidths is { } authoredWidths)
+        {
+            if (table.ColumnWeights is not null || authoredWidths.Length != table.ColumnCount
+                || authoredWidths.Any(w => !double.IsFinite(w) || w < 4 || w > 1584)
+                || authoredWidths.Sum() + table.Indent > width + 0.01)
+                throw new ArgumentException("Use one explicit width of at least 4 points per column, fitting the page, and no weights.");
+            columns = authoredWidths;
+        }
+        else
+        {
+            var weights = table.ColumnWeights ?? Enumerable.Repeat(1.0, table.ColumnCount).ToArray();
+            if (weights.Length != table.ColumnCount || weights.Any(w => w <= 0 || !double.IsFinite(w)))
+                throw new ArgumentException("Use one positive, finite weight per column.");
+            double max = weights.Max();
+            double sum = weights.Sum(w => w / max);
+            double available = width - Math.Max(0, table.Indent);
+            columns = weights.Select(w => available * (w / max) / sum).ToArray();
+        }
         var result = Element("tbl",
-            Element("tblPr", Element("tblW", Attribute("w", Twips(width)), Attribute("type", "dxa")),
+            Element("tblPr", Element("tblW", Attribute("w", Twips(columns.Sum())), Attribute("type", "dxa")),
+                table.Indent == 0 ? null : Element("tblInd", Attribute("w", Twips(table.Indent)), Attribute("type", "dxa")),
                 Element("tblLayout", Attribute("type", "fixed")), CellMargins("tblCellMar", new PdfThickness(0))),
             Element("tblGrid", columns.Select(w => Element("gridCol", Attribute("w", Twips(w))))));
         var active = new (PdfTableCell Cell, int End)?[columns.Length];
         for (int i = 0; i < table.Rows.Length; i++)
         {
-            var row = Element("tr", i < table.HeaderRows ? Element("trPr", Element("cantSplit"), Element("tblHeader")) : null);
+            var sourceRow = table.Rows[i];
+            if (!double.IsFinite(sourceRow.Height) || sourceRow.Height is < 0 or > 1584)
+                throw new ArgumentException("Invalid Word table row height.");
+            string? heightRule = sourceRow.HeightRule switch
+            {
+                PdfRowHeightRule.Auto => null,
+                PdfRowHeightRule.AtLeast => "atLeast",
+                PdfRowHeightRule.Exactly => "exact",
+                _ => throw new ArgumentException("Invalid Word table row height rule."),
+            };
+            bool header = i < table.HeaderRows;
+            bool keepTogether = header || sourceRow.KeepTogether || sourceRow.HeightRule == PdfRowHeightRule.Exactly;
+            var height = heightRule is not null && sourceRow.Height > 0
+                ? Element("trHeight", Attribute("val", Twips(sourceRow.Height)), Attribute("hRule", heightRule))
+                : null;
+            var row = Element("tr", header || keepTogether || height is not null
+                ? Element("trPr", keepTogether ? Element("cantSplit") : null, height,
+                    header ? Element("tblHeader") : null)
+                : null);
             int start = 0;
             int next = 0;
             while (start < columns.Length)
@@ -390,7 +424,14 @@ internal sealed class WordPackage(AtelierDocument composition)
                     cell.RowSpan > 1 ? Value("vMerge", continuation ? "continue" : "restart") : null,
                     Element("tcBorders", edges),
                     cell.Shading is { } shading ? Shading(shading) : null,
-                    CellMargins("tcMar", hasNestedTable ? cell.Padding : new PdfThickness(0)));
+                    CellMargins("tcMar", hasNestedTable ? cell.Padding : new PdfThickness(0)),
+                    cell.VerticalAlignment switch
+                    {
+                        PdfVerticalAlignment.Top => null,
+                        PdfVerticalAlignment.Middle => Value("vAlign", "center"),
+                        PdfVerticalAlignment.Bottom => Value("vAlign", "bottom"),
+                        _ => throw new ArgumentException("Invalid Word table cell vertical alignment."),
+                    });
                 var blocks = continuation ? [] : cell.Blocks.SelectMany(block => Blocks(part, block, inner, align, depth + 1)).ToList();
                 if (blocks.Count == 0 || blocks[^1].Name != W + "p")
                     blocks.Add(Element("p", Element("pPr", Element("spacing", Attribute("after", 0),

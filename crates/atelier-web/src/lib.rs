@@ -55,7 +55,7 @@ impl AtelierPdf {
             ..RenderOptions::default()
         };
         let rendered = render_page(&self.document, page, &options).map_err(js_error)?;
-        Ok(rendered.to_png())
+        Ok(rendered.to_png_with_dpi(scale * 72.0))
     }
 }
 

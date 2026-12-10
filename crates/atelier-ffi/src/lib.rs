@@ -1264,7 +1264,7 @@ pub unsafe extern "C" fn atelier_render_page_png(
         let rendered =
             render_page(doc, page, &bitmap_options(scale, background)).map_err(engine_error)?;
         // SAFETY: checked above, the caller owns the result on success.
-        unsafe { bytes_out(out, rendered.to_png()) }
+        unsafe { bytes_out(out, rendered.to_png_with_dpi(scale * 72.0)) }
     })
 }
 

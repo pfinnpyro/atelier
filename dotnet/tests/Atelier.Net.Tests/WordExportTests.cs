@@ -66,6 +66,35 @@ public class WordExportTests
     }
 
     [Fact]
+    public void PreservesExplicitTableGeometryInTheWordGrid()
+    {
+        var table = new PdfTable
+        {
+            ColumnCount = 2,
+            ColumnWidths = [120, 60],
+            Indent = 15,
+            HeaderRows = 1,
+            Rows =
+            [
+                new([new() { VerticalAlignment = PdfVerticalAlignment.Middle }, new()])
+                    { Height = 25, HeightRule = PdfRowHeightRule.Exactly },
+                new([new(), new() { VerticalAlignment = PdfVerticalAlignment.Bottom }])
+                    { Height = 36, HeightRule = PdfRowHeightRule.AtLeast, KeepTogether = true },
+            ],
+        };
+        var source = new AtelierDocument { Sections = [new() { Blocks = [table] }] };
+        using var zip = new ZipArchive(new MemoryStream(source.ToDocx().Bytes));
+        var doc = Read(zip, "word/document.xml");
+        Assert.Equal(["2400", "1200"], doc.Descendants(W + "gridCol").Select(x => (string?)x.Attribute(W + "w")));
+        Assert.Equal("3600", (string?)Assert.Single(doc.Descendants(W + "tblW")).Attribute(W + "w"));
+        Assert.Equal("300", (string?)Assert.Single(doc.Descendants(W + "tblInd")).Attribute(W + "w"));
+        Assert.Equal([("500", "exact"), ("720", "atLeast")], doc.Descendants(W + "trHeight")
+            .Select(x => ((string?)x.Attribute(W + "val"), (string?)x.Attribute(W + "hRule"))));
+        Assert.Equal(["center", "bottom"], doc.Descendants(W + "vAlign").Select(x => (string?)x.Attribute(W + "val")));
+        Assert.Equal(2, doc.Descendants(W + "cantSplit").Count());
+    }
+
+    [Fact]
     public void ExportsCanvasBlocksAsInlineWordImages()
     {
         var composition = new PdfComposition

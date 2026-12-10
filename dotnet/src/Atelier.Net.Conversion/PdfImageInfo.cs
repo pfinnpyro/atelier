@@ -43,6 +43,30 @@ public readonly record struct PdfImageInfo(int Width, int Height)
         return false;
     }
 
+    internal static (double Horizontal, double Vertical)? ReadPngDpi(ReadOnlySpan<byte> data)
+    {
+        // A pHYs chunk with unit 1 gives pixels per metre. Unit 0 is only an aspect ratio.
+        for (int at = 8; data.Length - at >= 12;)
+        {
+            uint length = BinaryPrimitives.ReadUInt32BigEndian(data[at..]);
+            if (length > data.Length - at - 12)
+                break;
+            var kind = data.Slice(at + 4, 4);
+            if (kind.SequenceEqual("IDAT"u8) || kind.SequenceEqual("IEND"u8))
+                break;
+            if (length == 9 && kind.SequenceEqual("pHYs"u8) && data[at + 16] == 1)
+            {
+                uint x = BinaryPrimitives.ReadUInt32BigEndian(data[(at + 8)..]);
+                uint y = BinaryPrimitives.ReadUInt32BigEndian(data[(at + 12)..]);
+                if (x > 0 && y > 0)
+                    return (x * 0.0254, y * 0.0254);
+                break;
+            }
+            at += checked((int)length) + 12;
+        }
+        return null;
+    }
+
     private static bool Accept(int width, int height, out PdfImageInfo info)
     {
         info = new(width, height);

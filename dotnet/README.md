@@ -134,9 +134,9 @@ checked and unchecked appearances. Use the PDF in a form-capable viewer
 to edit field values.
 
 The versioned Atelier source preserves field names and initial states.
-DOCX export writes named checkbox content controls. On Word import,
-Atelier preserves the checked state as a printed mark and reports the
-loss of interactivity. A checkbox in repeating content must appear only
+DOCX export writes named checkbox content controls for Word. Apple Pages
+imports the visible mark and exports it as static content. On Word import,
+Atelier likewise preserves the mark and reports the loss of interactivity. A checkbox in repeating content must appear only
 once in the finished PDF.
 Use `PdfSignatureBlock.FieldName` to add a named signature field.
 
@@ -176,6 +176,39 @@ The security engine rejects encryption of PDFs containing signature fields.
 `AtelierDocument.ToDocx()` exports editable Word files from the authored
 model. Atelier does not reconstruct editable Word documents from arbitrary
 PDF input.
+
+### Convert through a format contract
+
+`AtelierConversionEngine` runs a source contract's import followed by a
+target contract's export. Both use `AtelierDocument` as their shared model.
+The result contains bytes, a media type, and warnings from both stages.
+
+```csharp
+var engine = AtelierConversionEngine.Default;
+var document = engine.Import("json", sourceJson).Document;
+var pdf = engine.Export("pdf", document);
+var xml = engine.Convert(".json", sourceJson, ".xml");
+```
+
+| Extension | Import | Export |
+| --- | --- | --- |
+| `json`, `xml` | Versioned Atelier source | Versioned Atelier source |
+| `png` | Image on a single page at its embedded print resolution, or 96 DPI if absent | Transparent page render tagged at 96 DPI, for single-page documents |
+| `pdf` | | Native PDF composition |
+| `docx` | | Editable Word document |
+
+To add a format, implement `IAtelierFormatContract` with its extension
+and supported directions. Its `Import` maps source content and styles to
+Atelier sections and blocks. Its `Export` consumes the same model. Pass
+the contract to `new AtelierConversionEngine([contract])`. For an extension
+with a built-in exporter, an import-only contract can add the missing
+direction and keep the existing exporter.
+
+The direct `PdfConversion.FromWord` API remains available. It uses the
+native Office parser and layout engine. A Word importer for this registry
+needs a mapping from Word to the public `AtelierDocument` model. Existing
+PDF files can be opened and rendered with `PdfDocument`. Importing their
+content as an editable Atelier document requires a separate mapping.
 
 ### Render
 
