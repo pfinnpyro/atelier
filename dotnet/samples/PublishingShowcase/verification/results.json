@@ -1,0 +1,294 @@
+{
+  "documents": [
+    {
+      "id": "01-invoice",
+      "pages": 1,
+      "sha256": "4a5cb729c1352a57b418b20bed2f4d1d815352cf2e3daf39fb32939b99e333c8",
+      "page_sizes_pt": {
+        "612.0 \u00d7 792.0": 1
+      },
+      "image_placements": 1,
+      "link_annotations": 1,
+      "form_fields": [
+        {
+          "name": "invoice_reconciled",
+          "type": "/Btn",
+          "initial": "/Off"
+        }
+      ],
+      "docx_checkbox_count": 1,
+      "metadata": {
+        "/Audience": "Sample reviewers",
+        "/Author": "Juniper Quay Studio",
+        "/Collection": "Common Documents",
+        "/Creator": "Juniper Quay publishing lab",
+        "/DocumentNumber": "JQS-104",
+        "/FileName": "jqs-104.pdf",
+        "/Keywords": "synthetic, print sample, Atelier",
+        "/Producer": "Atelier",
+        "/Revision": "B",
+        "/Subject": "Professional services billing",
+        "/SubjectReference": "Archive JQS-104",
+        "/Title": "Studio services invoice"
+      }
+    },
+    {
+      "id": "03-opening-procedure",
+      "pages": 3,
+      "sha256": "fbf2fa0749425cf7cc80e9fd0d0f316397afb195df07e6e27766ea024472c357",
+      "page_sizes_pt": {
+        "612.0 \u00d7 792.0": 3
+      },
+      "image_placements": 0,
+      "link_annotations": 0,
+      "form_fields": [
+        {
+          "name": "route_clear",
+          "type": "/Btn",
+          "initial": "/Yes"
+        },
+        {
+          "name": "signage_verified",
+          "type": "/Btn",
+          "initial": "/Off"
+        },
+        {
+          "name": "exception_logged",
+          "type": "/Btn",
+          "initial": "/Off"
+        },
+        {
+          "name": "shift_lead_signature",
+          "type": "/Sig",
+          "initial": ""
+        }
+      ],
+      "docx_checkbox_count": 3,
+      "metadata": {
+        "/Audience": "Sample reviewers",
+        "/Author": "Juniper Quay Studio",
+        "/Collection": "Common Documents",
+        "/Creator": "Juniper Quay publishing lab",
+        "/DocumentNumber": "OPS-203",
+        "/FileName": "ops-203.pdf",
+        "/Keywords": "synthetic, print sample, Atelier",
+        "/Producer": "Atelier",
+        "/Revision": "B",
+        "/Subject": "Facility operating procedure",
+        "/SubjectReference": "Archive OPS-203",
+        "/Title": "Gallery opening procedure"
+      }
+    },
+    {
+      "id": "05-exhibition-program",
+      "pages": 5,
+      "sha256": "45d8e8b4290beeabe6cb75bf1bef273b2ac75e3c966e0452c0a2c399b3848c81",
+      "page_sizes_pt": {
+        "612.0 \u00d7 792.0": 4,
+        "792.0 \u00d7 612.0": 1
+      },
+      "image_placements": 4,
+      "link_annotations": 2,
+      "form_fields": [
+        {
+          "name": "visit_share",
+          "type": "/Btn",
+          "initial": "/Off"
+        },
+        {
+          "name": "visit_large_print",
+          "type": "/Btn",
+          "initial": "/Off"
+        }
+      ],
+      "docx_checkbox_count": 2,
+      "metadata": {
+        "/Audience": "Sample reviewers",
+        "/Author": "Juniper Quay Studio",
+        "/Collection": "Common Documents",
+        "/Creator": "Juniper Quay publishing lab",
+        "/DocumentNumber": "EX-305",
+        "/FileName": "ex-305.pdf",
+        "/Keywords": "synthetic, print sample, Atelier",
+        "/Producer": "Atelier",
+        "/Revision": "B",
+        "/Subject": "Exhibition program",
+        "/SubjectReference": "Archive EX-305",
+        "/Title": "Contours of a Coast"
+      }
+    },
+    {
+      "id": "08-north-harbor-review",
+      "pages": 8,
+      "sha256": "0e06f979b7272b174942e23a803f7d9f2441a039b5aee382a65949516a8ef516",
+      "page_sizes_pt": {
+        "612.0 \u00d7 792.0": 8
+      },
+      "image_placements": 4,
+      "link_annotations": 1,
+      "form_fields": [
+        {
+          "name": "appendix_reviewed",
+          "type": "/Btn",
+          "initial": "/Yes"
+        },
+        {
+          "name": "appendix_exception",
+          "type": "/Btn",
+          "initial": "/Off"
+        }
+      ],
+      "docx_checkbox_count": 2,
+      "metadata": {
+        "/Audience": "Sample reviewers",
+        "/Author": "Juniper Quay Studio",
+        "/Collection": "Common Documents",
+        "/Creator": "Juniper Quay publishing lab",
+        "/DocumentNumber": "NH-08",
+        "/FileName": "nh-08.pdf",
+        "/Keywords": "synthetic, print sample, Atelier",
+        "/Producer": "Atelier",
+        "/Revision": "B",
+        "/Subject": "Environmental monitoring report",
+        "/SubjectReference": "Archive NH-08",
+        "/Title": "North Harbor quarterly review"
+      }
+    },
+    {
+      "id": "12-estuary-monitor",
+      "pages": 12,
+      "sha256": "394c07a80bc63ded637f3d0b8ae99059ab9fac025a978999ab035df2e47e12eb",
+      "page_sizes_pt": {
+        "612.0 \u00d7 792.0": 12
+      },
+      "image_placements": 7,
+      "link_annotations": 3,
+      "form_fields": [
+        {
+          "name": "appendix_reviewed",
+          "type": "/Btn",
+          "initial": "/Yes"
+        },
+        {
+          "name": "appendix_exception",
+          "type": "/Btn",
+          "initial": "/Off"
+        }
+      ],
+      "docx_checkbox_count": 2,
+      "metadata": {
+        "/Audience": "Sample reviewers",
+        "/Author": "Juniper Quay Studio",
+        "/Collection": "Common Documents",
+        "/Creator": "Juniper Quay publishing lab",
+        "/DocumentNumber": "EM-12",
+        "/FileName": "em-12.pdf",
+        "/Keywords": "synthetic, print sample, Atelier",
+        "/Producer": "Atelier",
+        "/Revision": "B",
+        "/Subject": "Environmental monitoring report",
+        "/SubjectReference": "Archive EM-12",
+        "/Title": "Estuary monitoring digest"
+      }
+    },
+    {
+      "id": "20-field-notebook",
+      "pages": 20,
+      "sha256": "7d71231918fa72fb349c1653978e95124c208a2f8ddaa0c0d725609ea9995fab",
+      "page_sizes_pt": {
+        "612.0 \u00d7 792.0": 19,
+        "792.0 \u00d7 612.0": 1
+      },
+      "image_placements": 12,
+      "link_annotations": 4,
+      "form_fields": [
+        {
+          "name": "station_03_checked",
+          "type": "/Btn",
+          "initial": "/Off"
+        },
+        {
+          "name": "station_07_checked",
+          "type": "/Btn",
+          "initial": "/Off"
+        },
+        {
+          "name": "station_11_checked",
+          "type": "/Btn",
+          "initial": "/Off"
+        },
+        {
+          "name": "station_15_checked",
+          "type": "/Btn",
+          "initial": "/Off"
+        },
+        {
+          "name": "copies_logged",
+          "type": "/Btn",
+          "initial": "/Yes"
+        }
+      ],
+      "docx_checkbox_count": 5,
+      "metadata": {
+        "/Audience": "Sample reviewers",
+        "/Author": "Juniper Quay Studio",
+        "/Collection": "Common Documents",
+        "/Creator": "Juniper Quay publishing lab",
+        "/DocumentNumber": "TN-020",
+        "/FileName": "tn-020.pdf",
+        "/Keywords": "synthetic, print sample, Atelier",
+        "/Producer": "Atelier",
+        "/Revision": "B",
+        "/Subject": "Field survey notebook",
+        "/SubjectReference": "Archive TN-020",
+        "/Title": "Tidal transect notebook"
+      }
+    }
+  ],
+  "encrypted": [
+    {
+      "id": "01-invoice",
+      "pages": 1,
+      "aes_bits": 256,
+      "wrong_and_missing_password_rejected": true,
+      "owner_verified": true,
+      "widgets_preserved": 1,
+      "qpdf_warnings": [
+        "WARNING: 01-invoice-encrypted.pdf (trailer, offset 74807): invalid /ID in trailer dictionary",
+        "WARNING: 01-invoice-encrypted.pdf, trailer at offset 75427 -> dictionary key /ID: operation for array attempted on object of type null: returning null",
+        "WARNING: 01-invoice-encrypted.pdf, trailer at offset 75427 -> dictionary key /ID -> null returned from invalid array access: operation for string attempted on object of type null: returning empty string"
+      ]
+    },
+    {
+      "id": "05-exhibition-program",
+      "pages": 5,
+      "aes_bits": 256,
+      "wrong_and_missing_password_rejected": true,
+      "owner_verified": true,
+      "widgets_preserved": 2,
+      "qpdf_warnings": [
+        "WARNING: 05-exhibition-program-encrypted.pdf (trailer, offset 144233): invalid /ID in trailer dictionary",
+        "WARNING: 05-exhibition-program-encrypted.pdf, trailer at offset 145293 -> dictionary key /ID: operation for array attempted on object of type null: returning null",
+        "WARNING: 05-exhibition-program-encrypted.pdf, trailer at offset 145293 -> dictionary key /ID -> null returned from invalid array access: operation for string attempted on object of type null: returning empty string"
+      ]
+    },
+    {
+      "id": "08-north-harbor-review",
+      "pages": 8,
+      "aes_bits": 256,
+      "wrong_and_missing_password_rejected": true,
+      "owner_verified": true,
+      "widgets_preserved": 2,
+      "qpdf_warnings": [
+        "WARNING: 08-north-harbor-review-encrypted.pdf (trailer, offset 213587): invalid /ID in trailer dictionary",
+        "WARNING: 08-north-harbor-review-encrypted.pdf, trailer at offset 214947 -> dictionary key /ID: operation for array attempted on object of type null: returning null",
+        "WARNING: 08-north-harbor-review-encrypted.pdf, trailer at offset 214947 -> dictionary key /ID -> null returned from invalid array access: operation for string attempted on object of type null: returning empty string"
+      ]
+    }
+  ],
+  "diagonal": {
+    "omitted_vs_zero_rgb_pixel_changes": 0,
+    "zero_vs_positive_rgb_pixel_changes": 5116,
+    "unpatched_zero_vs_fixed_zero_rgb_pixel_changes": 1560
+  }
+}

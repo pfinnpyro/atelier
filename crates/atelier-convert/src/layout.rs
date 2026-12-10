@@ -1648,7 +1648,8 @@ fn paint(s: &Strip, out: &mut Vec<Op>, x: f64, y: f64) {
             };
             let (l, r) = (x + c.x, x + c.x + c.w);
             for (d, (y1, y2)) in c.diagonals.iter().zip([(y, y + h), (y + h, y)]) {
-                if let Some(d) = d {
+                // In PDF, a zero-width stroke is a visible hairline.
+                if let Some(d) = d.filter(|border| border.width > 0.0) {
                     out.push(Op::Line {
                         x: l,
                         y: y1,

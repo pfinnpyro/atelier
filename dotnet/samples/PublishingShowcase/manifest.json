@@ -1,0 +1,167 @@
+{
+  "Seed": 94713,
+  "OpenPassword": "showcase-reader-94713",
+  "OwnerPassword": "showcase-owner-94713",
+  "Documents": [
+    {
+      "Slug": "01-invoice",
+      "Type": "Freehand",
+      "Count": 1,
+      "Encrypted": true,
+      "Metadata": {
+        "FileName": "jqs-104.pdf",
+        "Title": "Studio services invoice",
+        "Author": "Juniper Quay Studio",
+        "Subject": "Professional services billing",
+        "Keywords": "synthetic, print sample, Atelier",
+        "Creator": "Juniper Quay publishing lab",
+        "Revision": "B",
+        "DocumentNumber": "JQS-104",
+        "SubjectReference": "Archive JQS-104",
+        "Custom": {
+          "Collection": "Common Documents",
+          "Audience": "Sample reviewers"
+        }
+      },
+      "PdfWarnings": [],
+      "DocxWarnings": [
+        "First-page and even-page header and footer variants are omitted from Word export."
+      ]
+    },
+    {
+      "Slug": "03-opening-procedure",
+      "Type": "Freehand",
+      "Count": 3,
+      "Encrypted": false,
+      "Metadata": {
+        "FileName": "ops-203.pdf",
+        "Title": "Gallery opening procedure",
+        "Author": "Juniper Quay Studio",
+        "Subject": "Facility operating procedure",
+        "Keywords": "synthetic, print sample, Atelier",
+        "Creator": "Juniper Quay publishing lab",
+        "Revision": "B",
+        "DocumentNumber": "OPS-203",
+        "SubjectReference": "Archive OPS-203",
+        "Custom": {
+          "Collection": "Common Documents",
+          "Audience": "Sample reviewers"
+        }
+      },
+      "PdfWarnings": [],
+      "DocxWarnings": [
+        "Page references to named anchors are omitted from Word export.",
+        "First-page and even-page header and footer variants are omitted from Word export.",
+        "PDF signature fields export to Word as printable signature areas."
+      ]
+    },
+    {
+      "Slug": "05-exhibition-program",
+      "Type": "Freehand",
+      "Count": 5,
+      "Encrypted": true,
+      "Metadata": {
+        "FileName": "ex-305.pdf",
+        "Title": "Contours of a Coast",
+        "Author": "Juniper Quay Studio",
+        "Subject": "Exhibition program",
+        "Keywords": "synthetic, print sample, Atelier",
+        "Creator": "Juniper Quay publishing lab",
+        "Revision": "B",
+        "DocumentNumber": "EX-305",
+        "SubjectReference": "Archive EX-305",
+        "Custom": {
+          "Collection": "Common Documents",
+          "Audience": "Sample reviewers"
+        }
+      },
+      "PdfWarnings": [],
+      "DocxWarnings": [
+        "Page references to named anchors are omitted from Word export.",
+        "Positioned frames are omitted from Word export.",
+        "First-page and even-page header and footer variants are omitted from Word export."
+      ]
+    },
+    {
+      "Slug": "08-north-harbor-review",
+      "Type": "Brief template",
+      "Count": 8,
+      "Encrypted": true,
+      "Metadata": {
+        "FileName": "nh-08.pdf",
+        "Title": "North Harbor quarterly review",
+        "Author": "Juniper Quay Studio",
+        "Subject": "Environmental monitoring report",
+        "Keywords": "synthetic, print sample, Atelier",
+        "Creator": "Juniper Quay publishing lab",
+        "Revision": "B",
+        "DocumentNumber": "NH-08",
+        "SubjectReference": "Archive NH-08",
+        "Custom": {
+          "Collection": "Common Documents",
+          "Audience": "Sample reviewers"
+        }
+      },
+      "PdfWarnings": [],
+      "DocxWarnings": [
+        "Page references to named anchors are omitted from Word export.",
+        "Positioned frames are omitted from Word export.",
+        "First-page and even-page header and footer variants are omitted from Word export."
+      ]
+    },
+    {
+      "Slug": "12-estuary-monitor",
+      "Type": "Brief template",
+      "Count": 12,
+      "Encrypted": false,
+      "Metadata": {
+        "FileName": "em-12.pdf",
+        "Title": "Estuary monitoring digest",
+        "Author": "Juniper Quay Studio",
+        "Subject": "Environmental monitoring report",
+        "Keywords": "synthetic, print sample, Atelier",
+        "Creator": "Juniper Quay publishing lab",
+        "Revision": "B",
+        "DocumentNumber": "EM-12",
+        "SubjectReference": "Archive EM-12",
+        "Custom": {
+          "Collection": "Common Documents",
+          "Audience": "Sample reviewers"
+        }
+      },
+      "PdfWarnings": [],
+      "DocxWarnings": [
+        "Page references to named anchors are omitted from Word export.",
+        "Positioned frames are omitted from Word export.",
+        "First-page and even-page header and footer variants are omitted from Word export."
+      ]
+    },
+    {
+      "Slug": "20-field-notebook",
+      "Type": "Freehand",
+      "Count": 20,
+      "Encrypted": false,
+      "Metadata": {
+        "FileName": "tn-020.pdf",
+        "Title": "Tidal transect notebook",
+        "Author": "Juniper Quay Studio",
+        "Subject": "Field survey notebook",
+        "Keywords": "synthetic, print sample, Atelier",
+        "Creator": "Juniper Quay publishing lab",
+        "Revision": "B",
+        "DocumentNumber": "TN-020",
+        "SubjectReference": "Archive TN-020",
+        "Custom": {
+          "Collection": "Common Documents",
+          "Audience": "Sample reviewers"
+        }
+      },
+      "PdfWarnings": [],
+      "DocxWarnings": [
+        "Page references to named anchors are omitted from Word export.",
+        "Positioned frames are omitted from Word export.",
+        "First-page and even-page header and footer variants are omitted from Word export."
+      ]
+    }
+  ]
+}

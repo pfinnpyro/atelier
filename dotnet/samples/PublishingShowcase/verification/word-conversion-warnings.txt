@@ -1,0 +1,1 @@
+Word checkbox content controls retain their checked state as printed marks.

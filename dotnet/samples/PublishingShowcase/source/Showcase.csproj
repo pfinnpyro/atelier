@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Atelier.Net.Conversion/Atelier.Net.Conversion.csproj" />
+    <ProjectReference Include="../../../src/Atelier.Net.Rendering/Atelier.Net.Rendering.csproj" />
+    <ProjectReference Include="../../../src/Atelier.Net.Security/Atelier.Net.Security.csproj" />
+  </ItemGroup>
+</Project>

@@ -232,6 +232,42 @@ public class PdfCompositionTests
     }
 
     [Fact]
+    public void ZeroWidthCellDiagonalsLeaveTheCheckboxEmpty()
+    {
+        Assert.Equal(Compose(null), Compose(new PdfCellBorder(0, 0x999999)));
+
+        static byte[] Compose(PdfCellBorder? diagonal)
+        {
+            var document = new AtelierDocument
+            {
+                Sections =
+                [
+                    new()
+                    {
+                        Blocks =
+                        [
+                            new PdfTable
+                            {
+                                ColumnCount = 1,
+                                ColumnWidths = [24],
+                                Rows = [new([new()
+                                {
+                                    Borders = new()
+                                    {
+                                        Top = new(1), Bottom = new(1), Left = new(1), Right = new(1),
+                                        DiagonalDown = diagonal, DiagonalUp = diagonal,
+                                    },
+                                }])],
+                            },
+                        ],
+                    },
+                ],
+            };
+            return document.ToPdf().Bytes;
+        }
+    }
+
+    [Fact]
     public void DrawsDashedRulesAndDiagonalCrossOuts()
     {
         var composed = PdfConversion.Compose(new()
