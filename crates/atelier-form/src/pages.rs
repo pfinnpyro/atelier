@@ -224,6 +224,13 @@ impl<'a> Copier<'a> {
         Ok(())
     }
 
+    /// Copies the resources of a generated tile without importing its page.
+    pub fn resources(&mut self, update: &mut Update, page: &Page) -> Result<Dict> {
+        let resources = self.convert_dict(update, &page.resources, 0);
+        self.drain(update)?;
+        Ok(resources)
+    }
+
     /// Copies a page as a child of `parent`, with the attributes it
     /// inherits written onto it. Returns the new page's reference.
     pub fn page(&mut self, update: &mut Update, page: &Page, parent: ObjRef) -> Result<ObjRef> {

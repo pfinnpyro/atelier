@@ -1,7 +1,5 @@
 //! `atelier`: inspect and render PDF files with the Atelier engine.
 
-mod png;
-
 use std::io::Write;
 use std::time::Instant;
 
@@ -271,7 +269,7 @@ fn intake(args: &[String]) -> Result<(), String> {
             },
         )
         .map_err(|_| "cannot render intake page")?;
-        let png = png::encode_rgba(width, height, &rendered.pixmap.to_rgba());
+        let png = rendered.to_png();
         out.write_all(&png)
             .map_err(|_| "cannot write intake image")?;
     } else {
@@ -1176,7 +1174,7 @@ fn render(doc: &Document, path: &str, args: &[String], out: &mut Out) -> Result<
             (None, _) => format!("{stem}-{n}.png"),
         };
         let pm = &rendered.pixmap;
-        let png = png::encode_rgba(pm.width(), pm.height(), &pm.to_rgba());
+        let png = rendered.to_png();
         std::fs::write(&file, png).map_err(|e| format!("cannot write {file}: {e}"))?;
         writeln!(
             out,

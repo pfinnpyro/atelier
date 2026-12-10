@@ -59,7 +59,41 @@ pub fn read(d: &[u8]) -> Option<Picture> {
     }
 }
 
+pub(crate) fn composition_dimensions(d: &[u8]) -> Option<(usize, usize)> {
+    let dimensions = if d.starts_with(b"\x89PNG\r\n\x1a\n") && d.get(12..16)? == b"IHDR" {
+        (be32(d, 16)?, be32(d, 20)?)
+    } else if d.starts_with(&[0xff, 0xd8]) && d.windows(2).rev().any(|pair| pair == [0xff, 0xd9]) {
+        let (width, height, _, _) = jpeg_header(d)?;
+        (width, height)
+    } else {
+        return None;
+    };
+    if dimensions.0.checked_mul(dimensions.1)? > MAX_PIXELS
+        || dimensions.0 == 0
+        || dimensions.1 == 0
+    {
+        return None;
+    }
+    if d.starts_with(&[0xff, 0xd8]) {
+        atelier_filters::decode_dct(d, None).ok()?;
+    }
+    Some(dimensions)
+}
+
 fn jpeg(d: &[u8]) -> Option<Picture> {
+    let (width, height, channels, adobe) = jpeg_header(d)?;
+    Some(Picture {
+        width,
+        height,
+        channels,
+        data: d.to_vec(),
+        jpeg: true,
+        inverted: adobe && channels == 4,
+        alpha: None,
+    })
+}
+
+fn jpeg_header(d: &[u8]) -> Option<(usize, usize, usize, bool)> {
     let mut at = 2;
     let mut adobe = false;
     loop {
@@ -83,15 +117,7 @@ fn jpeg(d: &[u8]) -> Option<Picture> {
             let (height, width) = (be16(d, at + 5)?, be16(d, at + 7)?);
             let channels = usize::from(*d.get(at + 9)?);
             let ok = *d.get(at + 4)? == 8 && matches!(channels, 1 | 3 | 4) && width * height > 0;
-            return ok.then(|| Picture {
-                width,
-                height,
-                channels,
-                data: d.to_vec(),
-                jpeg: true,
-                inverted: adobe && channels == 4,
-                alpha: None,
-            });
+            return ok.then_some((width, height, channels, adobe));
         }
         if matches!(m, 0xda | 0xd9) {
             return None;

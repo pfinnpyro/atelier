@@ -19,6 +19,7 @@ mod session;
 mod style;
 mod text_layer;
 mod traits;
+mod watermark;
 mod xfa;
 mod xml;
 mod xmp;
@@ -50,6 +51,7 @@ pub use scripts::{
 pub use session::{Built, Session};
 pub use style::FieldStyle;
 pub use traits::{ScriptTrait, script_traits};
+pub use watermark::{WatermarkPlacement, place_watermark};
 pub use xfa::{Xfa, XfaScript, xfa};
 
 /// Field flags (ISO 32000-2, tables 226, 229, 231 and 233).

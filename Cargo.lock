@@ -446,6 +446,7 @@ dependencies = [
  "atelier-font",
  "atelier-render",
  "atelier-syntax",
+ "base64",
  "serde",
 ]
 
@@ -463,6 +464,7 @@ dependencies = [
  "atelier-render",
  "atelier-syntax",
  "csbindgen",
+ "serde",
  "serde_json",
 ]
 
@@ -568,6 +570,16 @@ dependencies = [
  "atelier-render",
  "atelier-syntax",
  "regex",
+]
+
+[[package]]
+name = "atelier-web"
+version = "1.3.0-beta.2"
+dependencies = [
+ "atelier-render",
+ "atelier-syntax",
+ "getrandom 0.3.4",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1778,9 +1790,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
+ "wasm-bindgen",
 ]
 
 [[package]]

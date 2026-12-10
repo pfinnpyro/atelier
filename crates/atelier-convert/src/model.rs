@@ -60,8 +60,17 @@ pub enum Leading {
     AtLeast(f64),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum BorderStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Border {
+    pub style: BorderStyle,
     pub width: f64,
     pub color: Rgb,
     pub space: f64,
@@ -123,6 +132,10 @@ pub enum Inline {
     Break(Break),
     Image(Image),
     Field(Field, Rc<Char>),
+    /// The number of the page a named anchor lands on.
+    PageRef(Rc<str>, Rc<Char>),
+    /// A vector drawing laid out like an inline image at its own size.
+    Drawing(Rc<crate::metafile::Drawing>),
     /// A footnote: its mark, and its index in [`Doc::notes`].
     Note(String, usize, Rc<Char>),
 }
@@ -133,6 +146,14 @@ pub struct Label {
     pub char: Rc<Char>,
     /// Whether a tab follows (otherwise a space does).
     pub tab: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SignatureArea {
+    pub name: Option<Rc<str>>,
+    pub width: f64,
+    pub height: f64,
+    pub image: Option<Image>,
 }
 
 #[derive(Clone, Debug)]
@@ -154,7 +175,12 @@ pub struct Para {
     pub shade: Option<Rgb>,
     pub tabs: Vec<Tab>,
     pub label: Option<Label>,
+    pub gutter_label: Option<(Label, f64)>,
+    pub signature: Option<SignatureArea>,
+    pub origin: Option<String>,
     pub runs: Vec<Inline>,
+    /// A name page references can point at: the page of the paragraph's first line.
+    pub anchor: Option<Rc<str>>,
     /// The paragraph mark, which gives an empty paragraph its height.
     pub mark: Rc<Char>,
 }
@@ -162,6 +188,7 @@ pub struct Para {
 impl Default for Para {
     fn default() -> Self {
         Para {
+            anchor: None,
             align: Align::Left,
             left: 0.0,
             right: 0.0,
@@ -179,6 +206,9 @@ impl Default for Para {
             shade: None,
             tabs: Vec::new(),
             label: None,
+            gutter_label: None,
+            signature: None,
+            origin: None,
             runs: Vec::new(),
             mark: Rc::new(Char::default()),
         }
@@ -211,6 +241,8 @@ pub struct Cell {
     /// Top, left, bottom, right.
     pub pad: [f64; 4],
     pub valign: VAlign,
+    /// Lines from top left to bottom right, and from bottom left to top right.
+    pub diagonals: [Option<Border>; 2],
 }
 
 #[derive(Clone, Debug, Default)]
@@ -222,6 +254,8 @@ pub struct Row {
     pub exact: bool,
     pub header: bool,
     pub whole: bool,
+    /// Keep this row on the same page as this many following rows.
+    pub keep_with: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -238,6 +272,29 @@ pub struct Table {
 pub enum Block {
     Para(Para),
     Table(Table),
+}
+
+/// Which pages of a section a frame is drawn on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum FramePages {
+    #[default]
+    All,
+    First,
+    Later,
+}
+
+/// Content placed at a fixed spot on the page, behind the body.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub pages: FramePages,
+    /// Top-left corner and size in points, from the page's top left.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub blocks: Vec<Block>,
+    pub fill: Option<Rgb>,
+    pub border: Option<Border>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -260,6 +317,8 @@ pub struct Section {
     pub title_page: bool,
     pub first_number: Option<usize>,
     /// Default, first page, even pages.
+    /// Positioned frames, drawn after the header and footer and before the body.
+    pub frames: Vec<Frame>,
     pub headers: [Option<Banner>; 3],
     pub footers: [Option<Banner>; 3],
     pub blocks: Vec<Block>,
@@ -278,6 +337,7 @@ impl Default for Section {
             continuous: false,
             title_page: false,
             first_number: None,
+            frames: Vec::new(),
             headers: [None, None, None],
             footers: [None, None, None],
             blocks: Vec::new(),
@@ -288,9 +348,13 @@ impl Default for Section {
 #[derive(Clone, Debug, Default)]
 pub struct Doc {
     pub title: String,
+    /// Fail instead of substituting fonts or dropping characters.
+    pub strict_fonts: bool,
     pub sections: Vec<Section>,
     pub notes: Vec<Vec<Block>>,
     pub even_odd: bool,
+    /// Report invalid generated layout instead of clipping it.
+    pub strict_layout: bool,
     /// Space after one paragraph and before the next add up, where otherwise
     /// the larger of them is used.
     pub add_space: bool,
@@ -502,6 +566,7 @@ impl Sanitizer<'_> {
                 Inline::Text(_, c)
                 | Inline::Tab(c)
                 | Inline::Field(_, c)
+                | Inline::PageRef(_, c)
                 | Inline::Note(_, _, c) => self.char(c),
                 Inline::Image(im) => {
                     im.width = bound(im.width, 0.0, MAX_LENGTH * 4.0, 72.0);
@@ -511,7 +576,7 @@ impl Sanitizer<'_> {
                         at.y = bound(at.y, -MAX_LENGTH, MAX_LENGTH * 2.0, 0.0);
                     }
                 }
-                Inline::Break(_) => {}
+                Inline::Break(_) | Inline::Drawing(_) => {}
             }
         }
     }

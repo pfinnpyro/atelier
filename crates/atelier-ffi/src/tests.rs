@@ -242,3 +242,412 @@ fn shared_across_threads() {
     // SAFETY: all threads have finished.
     unsafe { atelier_document_free(doc) };
 }
+
+fn paragraph(text: &str, left: f64, first: f64) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "paragraph",
+        "runs": [{
+            "text": text, "bold": false, "italic": false, "underline": false,
+        }],
+        "format": {
+            "leftIndent": left, "rightIndent": 0, "firstLineIndent": first,
+            "spaceBefore": 0, "spaceAfter": 2, "lineSpacing": 1.1,
+        },
+    })
+}
+
+fn composed_fixture(blocks: Vec<serde_json::Value>, width: f64, height: f64) -> Document {
+    let request = serde_json::json!({
+        "title": "Composition geometry",
+        "font": "Arial",
+        "fontSize": 10,
+        "sections": [{
+            "width": width, "height": height,
+            "margins": { "top": 20, "left": 20, "bottom": 20, "right": 20 },
+            "blocks": blocks, "suppressWatermark": false,
+        }],
+    });
+    let pdf = composition::compose(&serde_json::to_vec(&request).unwrap()).unwrap();
+    Document::open(pdf.bytes).unwrap()
+}
+
+#[test]
+fn generated_indents_and_list_markers_follow_first_and_continuation_lines() {
+    let wrap = format!("D {}Z", "E ".repeat(100));
+    let doc = composed_fixture(
+        vec![
+            paragraph("A\na", 20.0, 0.0),
+            paragraph("B\nb", 20.0, 8.0),
+            paragraph("C\nc", 20.0, -8.0),
+            serde_json::json!({
+                "kind": "list", "levelIndent": 12,
+                "levels": [{"marker": 1, "start": 99, "bullet": ""}, {"marker": 4, "start": 1, "bullet": ""}],
+                "items": [
+                    {"level": 0, "paragraph": paragraph(&wrap, 4.0, 8.0)},
+                    {"level": 1, "paragraph": paragraph("F\nf", 4.0, 0.0)},
+                    {"level": 0, "paragraph": paragraph("G\ng", 4.0, -6.0)},
+                    {"level": 1, "paragraph": paragraph("H\nh", 4.0, 0.0)}
+                ],
+            }),
+        ],
+        175.0,
+        112.0,
+    );
+    let pages = doc.pages().unwrap();
+    assert!(pages.len() > 1);
+    let texts: Vec<_> = pages
+        .iter()
+        .map(|page| atelier_render::extract_text(&doc, page).unwrap())
+        .collect();
+    let x = |token| {
+        texts
+            .iter()
+            .flat_map(|text| &text.glyphs)
+            .find(|g| g.text == token)
+            .unwrap()
+            .baseline
+            .0
+            .x
+    };
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} vs {b}");
+    for (token, at) in [
+        ("A", 40.0),
+        ("a", 40.0),
+        ("B", 48.0),
+        ("b", 40.0),
+        ("C", 32.0),
+        ("c", 40.0),
+    ] {
+        close(x(token), at);
+    }
+    let mut continuation_pages = 0;
+    for text in &texts {
+        let mut previous_y = None;
+        let first_y = text
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.text == "D")
+            .map(|glyph| glyph.baseline.0.y);
+        for glyph in text.glyphs.iter().filter(|glyph| glyph.text == "E") {
+            let at = glyph.baseline.0;
+            if previous_y != Some(at.y) && first_y != Some(at.y) {
+                if previous_y.is_none() {
+                    continuation_pages += 1;
+                }
+                close(at.x, x("D") - 8.0);
+                previous_y = Some(at.y);
+            }
+        }
+    }
+    assert!(continuation_pages > 1);
+    close(x("F"), x("f"));
+    close(x("G") - x("g"), -6.0);
+    close(x("F"), x("H"));
+    let text = texts
+        .iter()
+        .map(|t| t.plain_text())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(text.matches("99.").count(), 1, "{text}");
+    assert_eq!(text.matches("100.").count(), 1, "{text}");
+    assert_eq!(text.matches("A.").count(), 2, "{text}");
+}
+
+#[test]
+fn generated_tables_split_rows_repeat_headings_and_keep_signature_widget_together() {
+    let cell = |blocks| {
+        serde_json::json!({
+            "blocks": blocks, "columnSpan": 1,
+            "padding": {"top": 3, "left": 4, "bottom": 3, "right": 4},
+            "borders": {},
+        })
+    };
+    let lines = (1..=26)
+        .map(|n| format!("TOKEN{n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let table = serde_json::json!({
+        "kind": "table", "columnCount": 1, "headerRows": 1,
+        "rows": [
+            {"cells": [cell(vec![paragraph("TABLEHEAD", 0.0, 0.0)])]},
+            {"cells": [cell(vec![paragraph(&lines, 0.0, 0.0)])]}
+        ]
+    });
+    let signature = serde_json::json!({
+        "kind": "signature", "caption": paragraph("SIGNER", 0.0, 0.0),
+        "fieldName": "Reviewer", "width": 85, "height": 35,
+    });
+    let doc = composed_fixture(vec![table, signature], 180.0, 160.0);
+    let pages = doc.pages().unwrap();
+    let texts: Vec<_> = pages
+        .iter()
+        .map(|page| {
+            atelier_render::extract_text(&doc, page)
+                .unwrap()
+                .plain_text()
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .filter(|text| text.contains("TABLEHEAD"))
+            .count()
+            >= 3,
+        "{texts:?}"
+    );
+    let joined = texts.join("\n");
+    for n in 1..=26 {
+        let token = format!("TOKEN{n:02}");
+        assert_eq!(joined.matches(&token).count(), 1, "{joined}");
+    }
+    let form = atelier_form::Form::load(&doc).unwrap().unwrap();
+    let [field] = form.fields.as_slice() else {
+        panic!("expected one signature field")
+    };
+    assert_eq!(field.name, "Reviewer");
+    assert_eq!(field.kind, atelier_form::FieldKind::Signature);
+    assert!(matches!(field.value, atelier_form::Value::None));
+    let [widget] = field.widgets.as_slice() else {
+        panic!("expected one signature widget")
+    };
+    assert!((widget.rect.width() - 85.0).abs() < 0.01);
+    assert!((widget.rect.height() - 35.0).abs() < 0.01);
+    assert!(widget.rect.y0 >= 20.0);
+    let index = texts
+        .iter()
+        .position(|text| text.contains("SIGNER"))
+        .unwrap();
+    let page = &pages[index];
+    let annotations = doc.get_key(&page.dict, b"Annots").unwrap();
+    assert!(
+        annotations
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.as_reference() == Some(widget.obj))
+    );
+}
+
+#[test]
+fn watermark_obeys_declared_certification_restrictions() {
+    let base = Document::open(sample()).unwrap();
+    let mut update = base.update();
+    let mut catalog = base.catalog().unwrap();
+    let certification = atelier_syntax::Parser::new(
+        b"<< /DocMDP << /Type /Sig /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>] >> >>",
+    ).parse_object().unwrap();
+    catalog.insert("Perms", certification);
+    update.set(ObjRef::new(1, 0), Object::Dict(catalog));
+    let restricted = Document::open(update.to_bytes().unwrap()).unwrap();
+    let request = br#"{"watermark":{"text":"DRAFT","font":"Arial","color":0,"bounds":{"x":0,"y":0,"width":1,"height":1},"opacity":0.5,"rotation":0,"foreground":true},"pageIndices":[1]}"#;
+    let error = composition::watermark(&restricted, request).err().unwrap();
+    assert_eq!(error.0, AtelierStatus::Unsupported);
+    assert!(error.1.contains("DocMDP"));
+}
+
+#[test]
+fn generated_tables_do_not_inherit_the_previous_tables_header() {
+    let cell = |text| {
+        serde_json::json!({
+            "cells": [{
+                "blocks": [paragraph(text, 0.0, 0.0)], "columnSpan": 1,
+                "padding": {"top": 3, "left": 4, "bottom": 3, "right": 4},
+                "borders": {},
+            }]
+        })
+    };
+    let doc = composed_fixture(
+        vec![
+            serde_json::json!({
+                "kind": "table", "columnCount": 1, "headerRows": 1,
+                "rows": [cell("FIRSTTABLE"), cell("Body")],
+            }),
+            serde_json::json!({
+                "kind": "table", "columnCount": 1, "headerRows": 0,
+                "rows": [cell("SECOND\nLine\nLine\nLine\nLine\nLine\nEND")],
+            }),
+        ],
+        180.0,
+        110.0,
+    );
+    let pages = doc.pages().unwrap();
+    assert!(pages.len() > 1);
+    let text = pages
+        .iter()
+        .map(|page| {
+            atelier_render::extract_text(&doc, page)
+                .unwrap()
+                .plain_text()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(text.matches("FIRSTTABLE").count(), 1, "{text}");
+    assert_eq!(text.matches("END").count(), 1, "{text}");
+}
+
+fn fmt(extra: serde_json::Value) -> serde_json::Value {
+    let mut f = serde_json::json!({
+        "leftIndent": 0, "rightIndent": 0, "firstLineIndent": 0,
+        "spaceBefore": 0, "spaceAfter": 0, "lineSpacing": 1,
+    });
+    f.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    f
+}
+
+fn runs(runs: serde_json::Value, format: serde_json::Value) -> serde_json::Value {
+    let runs: Vec<_> = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let mut base = serde_json::json!({"bold": false, "italic": false, "underline": false});
+            base.as_object_mut()
+                .unwrap()
+                .extend(r.as_object().unwrap().clone());
+            base
+        })
+        .collect();
+    serde_json::json!({"kind": "paragraph", "runs": runs, "format": fmt(format)})
+}
+
+fn compose_section(section: serde_json::Value) -> Result<Document, String> {
+    let mut s = serde_json::json!({
+        "width": 300, "height": 300,
+        "margins": {"top": 30, "left": 20, "bottom": 30, "right": 20},
+        "blocks": [], "suppressWatermark": false,
+    });
+    s.as_object_mut()
+        .unwrap()
+        .extend(section.as_object().unwrap().clone());
+    let request = serde_json::json!({
+        "title": "Core parity", "font": "Arial", "fontSize": 10, "sections": [s],
+    });
+    let pdf = composition::compose(&serde_json::to_vec(&request).unwrap())
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(Document::open(pdf.bytes).unwrap())
+}
+
+#[test]
+fn composition_exposes_fields_banners_keep_rules_tabs_and_row_settings() {
+    let page_of = |prefix: &str| {
+        runs(
+            serde_json::json!([{"text": prefix}, {"field": 0}, {"text": " of "}, {"field": 1}]),
+            serde_json::json!({"alignment": 2}),
+        )
+    };
+    let cell = |text: &str, valign: u8| {
+        serde_json::json!({
+            "blocks": [runs(serde_json::json!([{"text": text}]), serde_json::json!({}))],
+            "columnSpan": 1, "padding": {"top": 2, "left": 2, "bottom": 2, "right": 2},
+            "borders": {"bottom": {"width": 0.5, "color": 0}}, "verticalAlignment": valign,
+        })
+    };
+    let letterhead = serde_json::json!({
+        "kind": "table", "columnCount": 2, "columnWidths": [150, 100], "indent": -2,
+        "headerRows": 0,
+        "rows": [{"cells": [cell("LETTERHEAD", 0), cell("Logo", 1)], "height": 40, "heightRule": 2}],
+    });
+    let doc = compose_section(serde_json::json!({
+        "headerDistance": 10,
+        "headers": {
+            "firstPage": [letterhead],
+            "default": [runs(serde_json::json!([{"text": "Running head"}]),
+                serde_json::json!({"bottomBorder": {"width": 0.5, "color": 0}, "borderSpacing": 1}))],
+        },
+        "footers": {"default": [page_of("Page ")]},
+        "blocks": [
+            runs(serde_json::json!([{"text": "Item\tPrice"}]),
+                serde_json::json!({"tabStops": [{"position": 200, "alignment": 2, "leader": 1}], "keepWithNext": true})),
+            runs(serde_json::json!([{"text": "Old clause", "strikethrough": true, "characterSpacing": 0.5}]),
+                serde_json::json!({"lineSpacingRule": 1, "lineSpacing": 14, "shading": 0xEEEEEE})),
+            runs(serde_json::json!([{"text": "Second page"}]), serde_json::json!({"pageBreakBefore": true})),
+        ],
+    }))
+    .unwrap();
+    let pages = doc.pages().unwrap();
+    assert_eq!(pages.len(), 2);
+    let texts: Vec<String> = pages
+        .iter()
+        .map(|page| {
+            atelier_render::extract_text(&doc, page)
+                .unwrap()
+                .plain_text()
+        })
+        .collect();
+    assert!(
+        texts[0].contains("LETTERHEAD") && !texts[0].contains("Running head"),
+        "{}",
+        texts[0]
+    );
+    assert!(
+        texts[1].contains("Running head") && !texts[1].contains("LETTERHEAD"),
+        "{}",
+        texts[1]
+    );
+    assert!(texts[0].contains("Page 1 of 2"), "{}", texts[0]);
+    assert!(texts[1].contains("Page 2 of 2"), "{}", texts[1]);
+    assert!(texts[0].contains("Item") && texts[0].contains("Price"));
+    assert!(texts[0].contains("Old clause"));
+}
+
+#[test]
+fn composition_rejects_invalid_parity_settings() {
+    let bad = [
+        serde_json::json!({"blocks": [runs(serde_json::json!([{"field": 7}]), serde_json::json!({}))]}),
+        serde_json::json!({"blocks": [runs(serde_json::json!([{"text": "x"}]),
+            serde_json::json!({"tabStops": [{"position": 9999}]}))]}),
+        serde_json::json!({"blocks": [runs(serde_json::json!([{"text": "x"}]),
+            serde_json::json!({"lineSpacingRule": 3}))]}),
+        serde_json::json!({"blocks": [{"kind": "table", "columnCount": 1, "columnWidths": [500],
+            "headerRows": 0, "rows": [{"cells": []}]}]}),
+        serde_json::json!({
+            "header": runs(serde_json::json!([{"text": "a"}]), serde_json::json!({})),
+            "headers": {"default": [runs(serde_json::json!([{"text": "b"}]), serde_json::json!({}))]},
+        }),
+    ];
+    for section in bad {
+        assert!(compose_section(section.clone()).is_err(), "{section}");
+    }
+}
+
+#[test]
+fn table_rows_keep_with_the_following_rows() {
+    let first_pages = |keep: usize| {
+        let row = |i: usize| {
+            serde_json::json!({
+                "cells": [{
+                    "blocks": [runs(serde_json::json!([{"text": format!("R{i}")}]), serde_json::json!({}))],
+                    "columnSpan": 1, "padding": {"top": 4, "left": 4, "bottom": 4, "right": 4},
+                    "borders": {},
+                }],
+                "keepWithNext": if i == 0 { keep } else { 0 },
+            })
+        };
+        let doc = compose_section(serde_json::json!({
+            "blocks": [
+                runs(serde_json::json!([{"text": "Filler"}]), serde_json::json!({"spaceAfter": 170})),
+                {"kind": "table", "columnCount": 1, "headerRows": 0, "rows": (0..6).map(row).collect::<Vec<_>>()},
+            ],
+        }))
+        .unwrap();
+        let pages = doc.pages().unwrap();
+        let texts: Vec<String> = pages
+            .iter()
+            .map(|page| {
+                atelier_render::extract_text(&doc, page)
+                    .unwrap()
+                    .plain_text()
+            })
+            .collect();
+        texts
+    };
+    let free = first_pages(0);
+    assert!(free[0].contains("R0") && free[0].contains("R1"), "{free:?}");
+    let kept = first_pages(3);
+    assert!(!kept[0].contains("R0"), "{kept:?}");
+    for r in ["R0", "R1", "R2", "R3"] {
+        assert!(kept[1].contains(r), "{kept:?}");
+    }
+}

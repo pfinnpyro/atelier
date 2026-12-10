@@ -175,6 +175,10 @@ public class PdfDocumentTests
         Assert.Contains(first.Pixels[footer], value => value < 240);
         var measured = PdfConversion.MeasureText("Shipment", "Arial", 12);
         Assert.True(measured.Width > 0);
+        var bold = PdfConversion.MeasureText("Shipment", "Arial", 12, bold: true, italic: false);
+        Assert.True(bold.Width > measured.Width);
+        Assert.Equal(measured.Width * 4, PdfConversion.MeasureText("Shipment", "Arial", 48).Width, 6);
+        Assert.Throws<AtelierException>(() => PdfConversion.MeasureText("x", "Arial", 49));
 
         var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5fkAAAAASUVORK5CYII=");
         var chart = PdfConversion.FromPng(png, 96, 72);

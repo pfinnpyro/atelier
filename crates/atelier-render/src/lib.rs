@@ -14,6 +14,7 @@ mod interp;
 mod lines;
 mod page_edit;
 mod pattern;
+mod png;
 mod probe;
 mod redact;
 mod shading;

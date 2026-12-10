@@ -66,6 +66,7 @@ fn border(s: &str) -> Option<Border> {
         return None;
     }
     let mut b = Border {
+        style: BorderStyle::Solid,
         width: 0.5,
         color: [0; 3],
         space: 0.0,
