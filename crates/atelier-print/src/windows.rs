@@ -668,15 +668,15 @@ fn queue_staple_round_trip() {
 
 /// Read the driver's raw Print Schema features. The high-level .NET wrapper
 /// omits hole-punching and many vendor finishing options.
-fn print_schema_finishings(
-    printer: &str,
-) -> (
+type SchemaFinishings = (
     Vec<(String, String)>,
     Vec<(i32, String)>,
     Vec<(i32, String)>,
     Vec<(i32, String)>,
     bool,
-) {
+);
+
+fn print_schema_finishings(printer: &str) -> SchemaFinishings {
     let name = wide(printer);
     let xml = unsafe {
         let mut provider = null_mut();
@@ -765,10 +765,10 @@ fn print_schema_finishings(
                 if !fold.iter().any(|(_, existing)| existing == &label) {
                     fold.push((0, label));
                 }
-            } else if feature_kind.contains("saddle") || feature_kind.contains("booklet") {
-                if !binding.iter().any(|(_, existing)| existing == &label) {
-                    binding.push((0, label));
-                }
+            } else if (feature_kind.contains("saddle") || feature_kind.contains("booklet"))
+                && !binding.iter().any(|(_, existing)| existing == &label)
+            {
+                binding.push((0, label));
             }
         }
     }

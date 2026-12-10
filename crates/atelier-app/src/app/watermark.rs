@@ -118,18 +118,16 @@ impl WatermarkEditor {
                         ext.to_ascii_lowercase().to_str(),
                         Some("ttf" | "otf" | "ttc")
                     )
-                }) {
-                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                        let name = stem
-                            .replace('_', " ")
-                            .replace('-', " ")
-                            .trim_end_matches(" Regular")
-                            .trim_end_matches(" Bold")
-                            .trim_end_matches(" Italic")
-                            .to_string();
-                        if !name.is_empty() {
-                            names.push(name);
-                        }
+                }) && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                {
+                    let name = stem
+                        .replace(['_', '-'], " ")
+                        .trim_end_matches(" Regular")
+                        .trim_end_matches(" Bold")
+                        .trim_end_matches(" Italic")
+                        .to_string();
+                    if !name.is_empty() {
+                        names.push(name);
                     }
                 }
             }
@@ -309,12 +307,12 @@ impl super::Viewer {
         };
         let tile_width = tile_page.media_box.width().max(1.0);
         let tile_height = tile_page.media_box.height().max(1.0);
-        let render_scale = (r.width() * f32::from(ppp) / tile_width as f32)
-            .max(r.height() * f32::from(ppp) / tile_height as f32)
+        let render_scale = (r.width() * ppp / tile_width as f32)
+            .max(r.height() * ppp / tile_height as f32)
             .clamp(1.0, 8.0) as f64;
         let Ok(rendered) = atelier_render::render_page(
             &tile,
-            &tile_page,
+            tile_page,
             &atelier_render::RenderOptions {
                 scale: render_scale,
                 background: atelier_raster::Color::BLACK.with_alpha(0.0),
@@ -336,8 +334,8 @@ impl super::Viewer {
         let alpha = (editor.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
         let page_width = page_rect.width();
         let page_height = page_rect.height();
-        for row in 0..repeat_vertical.max(1).min(32) {
-            for column in 0..repeat_horizontal.max(1).min(32) {
+        for row in 0..repeat_vertical.clamp(1, 32) {
+            for column in 0..repeat_horizontal.clamp(1, 32) {
                 let offset = Vec2::new(
                     page_width
                         * (column as f32 * mark.bounds.width as f32
@@ -536,10 +534,10 @@ impl super::Viewer {
         let mut update = open.doc.update();
         for &page in &pages {
             let mut mark = base_mark.clone();
-            if let Some(metadata) = self.watermark_editor.metadata(page, count) {
-                if let Some(text) = &mark.text {
-                    mark.text = Some(format!("{text}\n{metadata}"));
-                }
+            if let Some(metadata) = self.watermark_editor.metadata(page, count)
+                && let Some(text) = &mark.text
+            {
+                mark.text = Some(format!("{text}\n{metadata}"));
             }
             let repeat_horizontal = mark.repeat_horizontal;
             let repeat_vertical = mark.repeat_vertical;

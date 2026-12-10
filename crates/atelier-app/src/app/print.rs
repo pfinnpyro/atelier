@@ -852,7 +852,7 @@ impl Viewer {
                 format!(
                     "Sheet {}, {} · {} of {n}",
                     i / 2 + 1,
-                    if i % 2 == 0 { "front" } else { "back" },
+                    if i.is_multiple_of(2) { "front" } else { "back" },
                     i + 1
                 )
             } else {

@@ -97,7 +97,7 @@ impl Prepared {
     /// Converts premultiplied RGBA pixels in place, onto the paper: the
     /// result is opaque.
     pub fn apply(&self, rgba: &mut [u8]) {
-        for p in rgba.chunks_exact_mut(4) {
+        for p in rgba.as_chunks_mut::<4>().0 {
             // Over white first: what shows where nothing is drawn is paper.
             let white = 255 - u32::from(p[3]);
             let rgb = [0, 1, 2].map(|i| ((u32::from(p[i]) + white).min(255)) as f32 / 255.0);
