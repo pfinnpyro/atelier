@@ -1,5 +1,7 @@
 using Atelier.Interop;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Atelier.Editing;
 
@@ -117,6 +119,37 @@ public static unsafe class PdfComposer
             Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y));
     }
 
+    /// <summary>
+    /// Returns a copy with a text or image watermark in visible page coordinates.
+    /// Page indices are zero-based. Omit them to watermark every page.
+    /// </summary>
+    public static PdfDocument WithWatermark(this PdfDocument document, PdfWatermark watermark,
+        IReadOnlyList<int>? pageIndices = null)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(watermark);
+        var indices = pageIndices?.ToArray();
+        if (indices is not null)
+        {
+            ArgumentOutOfRangeException.ThrowIfZero(indices.Length, nameof(pageIndices));
+            int count = document.PageCount;
+            foreach (int index in indices)
+            {
+                ArgumentOutOfRangeException.ThrowIfNegative(index, nameof(pageIndices));
+                ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, count, nameof(pageIndices));
+            }
+        }
+        var request = new WatermarkRequest(watermark, indices);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(request, EditingJsonContext.Default.WatermarkRequest);
+        using var source = document.Acquire();
+        fixed (byte* input = bytes)
+        {
+            AtelierDocument* result = null;
+            var status = NativeMethods.atelier_document_watermark(source.Ptr, input, (nuint)bytes.Length, &result);
+            return PdfDocument.TakeDocument(status, result);
+        }
+    }
+
     /// <summary>Creates a new single-page PDF. Dimensions are in points.</summary>
     public static PdfDocument Create(double width = 612, double height = 792)
     {
@@ -208,3 +241,9 @@ public static unsafe class PdfComposer
         }
     }
 }
+
+internal sealed record WatermarkRequest(PdfWatermark Watermark, int[]? PageIndices);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(WatermarkRequest))]
+internal partial class EditingJsonContext : JsonSerializerContext { }

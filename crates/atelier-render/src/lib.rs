@@ -13,6 +13,7 @@ mod image;
 mod interp;
 mod lines;
 mod pattern;
+mod png;
 mod probe;
 mod redact;
 mod shading;

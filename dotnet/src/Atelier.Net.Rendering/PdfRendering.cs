@@ -29,6 +29,15 @@ public static unsafe class PdfRendering
         return new RenderedPage(width, height, stride, options.Format, pixels);
     }
 
+    /// <summary>Renders a page to browser-ready PNG bytes with a straight ARGB background.</summary>
+    public static byte[] RenderPng(this PdfPage page, double dpi = 96, uint backgroundArgb = 0xFFFFFFFF)
+    {
+        using var doc = page.Document.Acquire();
+        AtelierBytes png = default;
+        var status = NativeMethods.atelier_render_page_png(doc.Ptr, (uint)page.Index, dpi / 72.0, backgroundArgb, &png);
+        return Native.TakeBytes(status, png);
+    }
+
     /// <summary>
     /// Renders the page into an existing buffer, such as a pooled array. The
     /// buffer must hold <c>stride * height</c> bytes for the size from

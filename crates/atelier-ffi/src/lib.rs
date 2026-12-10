@@ -11,6 +11,8 @@
 //! - Page numbers start at 0.
 //! - A document handle can be used from several threads at once.
 
+mod composition;
+
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -436,7 +438,7 @@ fn utf8(bytes: &[u8]) -> Outcome<&str> {
         .map_err(|_| (AtelierStatus::InvalidArgument, "expected UTF-8 text".into()))
 }
 
-/// Converts Word-family input (0), report JSON (1), or a PNG page (2).
+/// Converts Word-family input (0), report JSON (1), a PNG page (2), or composition JSON (3).
 /// On success, PDF and UTF-8 JSON warnings are separately owned buffers.
 ///
 /// # Safety
@@ -457,7 +459,7 @@ pub unsafe extern "C" fn atelier_convert_pdf(
         if pdf.is_null() || pages.is_null() || warnings.is_null() {
             return invalid("missing conversion output");
         }
-        if len > 512 << 20 || (mode == 1 && len > 16 << 20) {
+        if len > 512 << 20 || (mode == 1 && len > 16 << 20) || (mode == 3 && len > 64 << 20) {
             return Err((
                 AtelierStatus::TooLarge,
                 "conversion input is too large".into(),
@@ -482,6 +484,7 @@ pub unsafe extern "C" fn atelier_convert_pdf(
                 .and_then(atelier_convert::report_pdf)
                 .map_err(conversion),
             2 => atelier_convert::png_pdf(input, width, height).map_err(conversion),
+            3 => composition::compose(input),
             _ => return invalid("unknown conversion mode"),
         }?;
         let messages = serde_json::to_vec(&result.warnings)
@@ -564,6 +567,133 @@ pub unsafe extern "C" fn atelier_measure_text(
             write(advance, width)?;
             bytes_out(warnings, json)
         }
+    })
+}
+
+/// Measures an unwrapped line like [`atelier_measure_text`], in the face `style` selects:
+/// bit 0 bold, bit 1 italic. Other bits must be clear.
+///
+/// # Safety
+/// Inputs are readable for their lengths; the distinct outputs are null or writable.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn atelier_measure_text_styled(
+    text: *const u8,
+    text_len: usize,
+    font: *const u8,
+    font_len: usize,
+    size: f64,
+    style: u32,
+    advance: *mut f64,
+    warnings: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if text_len > 64 * 1024
+            || font_len > 1024
+            || style > 3
+            || advance.is_null()
+            || warnings.is_null()
+        {
+            return invalid("invalid measurement input sizes, style or output buffers");
+        }
+        // SAFETY: forwarded from the caller.
+        let text = utf8(unsafe { input(text, text_len) }?)?;
+        // SAFETY: forwarded from the caller.
+        let font = utf8(unsafe { input(font, font_len) }?)?;
+        let (width, messages) =
+            atelier_convert::measure_text_styled(text, font, size, style & 1 != 0, style & 2 != 0)
+                .map_err(|e| (AtelierStatus::ConversionFailed, e))?;
+        let json =
+            serde_json::to_vec(&messages).map_err(|e| (AtelierStatus::Internal, e.to_string()))?;
+        // SAFETY: checked above.
+        unsafe {
+            write(advance, width)?;
+            bytes_out(warnings, json)
+        }
+    })
+}
+
+#[derive(serde::Serialize)]
+struct TextLine {
+    text: String,
+    /// Left edge of the line's first glyph box, in unrotated PDF points.
+    x: f64,
+    /// Baseline of the line's first glyph, in unrotated PDF points from the bottom.
+    y: f64,
+    /// Distance from the first glyph's left edge to the last glyph's right edge.
+    width: f64,
+    size: f64,
+    font: String,
+}
+
+#[derive(serde::Serialize)]
+struct PageTextOut {
+    text: String,
+    lines: Vec<TextLine>,
+}
+
+fn text_lines(text: &atelier_render::PageText) -> PageTextOut {
+    let (plain, map) = text.plain_text_range(0, text.glyphs.len());
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut glyphs: Vec<usize> = Vec::new();
+    let mut close = |current: &mut String, glyphs: &mut Vec<usize>| {
+        if let (Some(&first), Some(&last)) = (glyphs.first(), glyphs.last()) {
+            let (f, l) = (&text.glyphs[first], &text.glyphs[last]);
+            let left = f.quad.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            let right = l.quad.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            lines.push(TextLine {
+                text: std::mem::take(current),
+                x: left,
+                y: f.baseline.0.y,
+                width: right - left,
+                size: f.size,
+                font: f.font.clone(),
+            });
+        }
+        current.clear();
+        glyphs.clear();
+    };
+    for (c, glyph) in plain.chars().zip(map) {
+        if c == '\n' && glyph.is_none() {
+            close(&mut current, &mut glyphs);
+            continue;
+        }
+        current.push(c);
+        if let Some(g) = glyph
+            && glyphs.last() != Some(&g)
+        {
+            glyphs.push(g);
+        }
+    }
+    close(&mut current, &mut glyphs);
+    PageTextOut { text: plain, lines }
+}
+
+/// Extracts a page's visible and invisible text as JSON: the plain text and its lines, each
+/// with its first glyph's left edge and baseline, its width, font size and font, in
+/// unrotated PDF points. Lines follow content order.
+///
+/// # Safety
+/// `doc` is null or live and `out` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_page_text(
+    doc: *const AtelierDocument,
+    index: u32,
+    out: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if out.is_null() {
+            return invalid("output buffer is null");
+        }
+        // SAFETY: forwarded from the caller.
+        let doc = unsafe { document(doc) }?;
+        let page = page(doc, index)?;
+        let text = atelier_render::extract_text(doc, page).map_err(engine_error)?;
+        let json = serde_json::to_vec(&text_lines(&text))
+            .map_err(|e| (AtelierStatus::Internal, e.to_string()))?;
+        // SAFETY: checked above.
+        unsafe { bytes_out(out, json) }
     })
 }
 
@@ -656,6 +786,35 @@ pub unsafe extern "C" fn atelier_document_review_stamp(
             .map_err(engine_error)?;
         let bytes = update.to_bytes().map_err(engine_error)?;
         let doc = Arc::new(doc.reopen(bytes).map_err(engine_error)?);
+        // SAFETY: checked above.
+        unsafe { write(out, Box::into_raw(Box::new(AtelierDocument { doc }))) }
+    })
+}
+
+/// Applies a watermark to selected pages or to the entire document.
+/// # Safety
+/// `doc` is live or null, input is readable for `len`, and `out` is writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_document_watermark(
+    doc: *const AtelierDocument,
+    request: *const u8,
+    len: usize,
+    out: *mut *mut AtelierDocument,
+) -> AtelierStatus {
+    guard(|| {
+        // SAFETY: forwarded from the caller.
+        unsafe { write(out, std::ptr::null_mut()) }?;
+        if len > 32 << 20 {
+            return Err((
+                AtelierStatus::TooLarge,
+                "watermark input is too large".into(),
+            ));
+        }
+        // SAFETY: forwarded from the caller.
+        let doc = unsafe { document(doc) }?;
+        // SAFETY: forwarded from the caller.
+        let request = unsafe { input(request, len) }?;
+        let doc = composition::watermark(doc, request)?;
         // SAFETY: checked above.
         unsafe { write(out, Box::into_raw(Box::new(AtelierDocument { doc }))) }
     })
@@ -1060,17 +1219,7 @@ pub unsafe extern "C" fn atelier_render_page(
         // else touches during the call.
         let out = unsafe { std::slice::from_raw_parts_mut(buf, buf_len) };
 
-        let channel = |shift: u32| f32::from((background >> shift) as u8) / 255.0;
-        let options = RenderOptions {
-            scale,
-            background: Color {
-                r: channel(16),
-                g: channel(8),
-                b: channel(0),
-                a: channel(24),
-            },
-            ..RenderOptions::default()
-        };
+        let options = bitmap_options(scale, background);
         let rendered = render_page(d, p, &options).map_err(engine_error)?;
         let pm = &rendered.pixmap;
         debug_assert_eq!((pm.width(), pm.height()), (w, h));
@@ -1089,6 +1238,48 @@ pub unsafe extern "C" fn atelier_render_page(
         }
         Ok(())
     })
+}
+
+/// Renders a visible page as PNG at `scale` pixels per point, against a straight ARGB background.
+/// Free successful output with [`atelier_bytes_free`].
+///
+/// # Safety
+/// `doc` is null or a live handle; `out` is null or writable for one result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_render_page_png(
+    doc: *const AtelierDocument,
+    index: u32,
+    scale: f64,
+    background: u32,
+    out: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if out.is_null() {
+            return invalid("output pointer is null");
+        }
+        // SAFETY: forwarded from this function's contract.
+        let doc = unsafe { document(doc) }?;
+        let page = page(doc, index)?;
+        pixel_size(page, scale)?;
+        let rendered =
+            render_page(doc, page, &bitmap_options(scale, background)).map_err(engine_error)?;
+        // SAFETY: checked above, the caller owns the result on success.
+        unsafe { bytes_out(out, rendered.to_png()) }
+    })
+}
+
+fn bitmap_options(scale: f64, background: u32) -> RenderOptions {
+    let channel = |shift: u32| f32::from((background >> shift) as u8) / 255.0;
+    RenderOptions {
+        scale,
+        background: Color {
+            r: channel(16),
+            g: channel(8),
+            b: channel(0),
+            a: channel(24),
+        },
+        ..RenderOptions::default()
+    }
 }
 
 #[cfg(test)]

@@ -169,15 +169,106 @@ fn text(
     s.push_str(" ET\n");
 }
 
+/// Writes path segments given in y-down points of a drawing `h` tall.
+fn trace(s: &mut String, segs: &[Seg], h: f64) {
+    let pt = |s: &mut String, (x, y): (f64, f64)| {
+        let _ = write!(s, "{x:.3} {:.3} ", h - y);
+    };
+    for g in segs {
+        match g {
+            Seg::Move(p) => {
+                pt(s, *p);
+                s.push_str(
+                    "m
+",
+                );
+            }
+            Seg::Line(p) => {
+                pt(s, *p);
+                s.push_str(
+                    "l
+",
+                );
+            }
+            Seg::Curve(a, b, c) => {
+                pt(s, *a);
+                pt(s, *b);
+                pt(s, *c);
+                s.push_str(
+                    "c
+",
+                );
+            }
+            Seg::Close => s.push_str(
+                "h
+",
+            ),
+        }
+    }
+}
+
+/// The ExtGState resource name for fill and stroke opacity in thousandths.
+pub(crate) fn alpha_name(fill: u16, stroke: u16) -> String {
+    format!("A{fill}_{stroke}")
+}
+
 /// A drawing's content, in its own points with y running up.
 fn drawing(v: &Vector, out: &Output) -> String {
     let mut s = String::from("1 J 1 j\n");
     let h = v.height;
-    let pt = |s: &mut String, (x, y): (f64, f64)| {
-        let _ = write!(s, "{x:.3} {:.3} ", h - y);
-    };
+    let mut depth = 0usize;
     for op in &v.ops {
         match op {
+            VectorOp::Save => {
+                depth += 1;
+                s.push_str(
+                    "q
+",
+                );
+            }
+            VectorOp::Restore => {
+                if depth > 0 {
+                    depth -= 1;
+                    s.push_str(
+                        "Q
+",
+                    );
+                }
+            }
+            VectorOp::Transform([a, b, c, d, e, f]) => {
+                // The same matrix in y-up points: flip, apply, flip back.
+                let _ = writeln!(
+                    s,
+                    "{a:.6} {:.6} {:.6} {d:.6} {:.3} {:.3} cm",
+                    -b,
+                    -c,
+                    c * h + e,
+                    h - d * h - f
+                );
+            }
+            VectorOp::Clip { segs, even_odd } => {
+                trace(&mut s, segs, h);
+                s.push_str(if *even_odd {
+                    "W* n
+"
+                } else {
+                    "W n
+"
+                });
+            }
+            VectorOp::Dash(d) => {
+                s.push('[');
+                for (i, v) in d.iter().enumerate() {
+                    let _ = write!(s, "{}{v:.3}", if i > 0 { " " } else { "" });
+                }
+                s.push_str(
+                    "] 0 d
+",
+                );
+            }
+            VectorOp::Alpha(fill, stroke) => {
+                let _ = writeln!(s, "/{} gs", alpha_name(*fill, *stroke));
+            }
             VectorOp::Path {
                 segs,
                 fill,
@@ -191,25 +282,7 @@ fn drawing(v: &Vector, out: &Output) -> String {
                     s.push_str(&paint(*c, "RG"));
                     let _ = writeln!(s, "{width:.3} w");
                 }
-                for g in segs {
-                    match g {
-                        Seg::Move(p) => {
-                            pt(&mut s, *p);
-                            s.push_str("m\n");
-                        }
-                        Seg::Line(p) => {
-                            pt(&mut s, *p);
-                            s.push_str("l\n");
-                        }
-                        Seg::Curve(a, b, c) => {
-                            pt(&mut s, *a);
-                            pt(&mut s, *b);
-                            pt(&mut s, *c);
-                            s.push_str("c\n");
-                        }
-                        Seg::Close => s.push_str("h\n"),
-                    }
-                }
+                trace(&mut s, segs, h);
                 let star = if *even_odd { "*" } else { "" };
                 s.push_str(match (fill.is_some(), stroke.is_some()) {
                     (true, true) => {
@@ -267,7 +340,7 @@ fn drawing(v: &Vector, out: &Output) -> String {
 }
 
 /// Only links that cannot run anything are kept.
-fn safe(url: &str) -> bool {
+pub(crate) fn safe(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
     ["http://", "https://", "mailto:", "ftp://", "tel:"]
         .iter()
@@ -374,11 +447,28 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
         let o = w.stream(d, &p.data, !p.jpeg);
         images.insert(Name::new(format!("I{i}")), o);
     }
-    // Drawings use the fonts and bitmaps too; each fills the unit square,
-    // as a bitmap does.
+    // Vector Forms share fonts and bitmaps and retain their own point coordinates.
+    let mut states = Dict::new();
+    for g in &out.images {
+        let Graphic::Vector(v) = g else { continue };
+        for op in &v.ops {
+            if let VectorOp::Alpha(fill, stroke) = op {
+                let key = Name::new(alpha_name(*fill, *stroke));
+                if !states.contains_key(key.as_bytes()) {
+                    let state = dict(vec![
+                        ("Type", name("ExtGState")),
+                        ("ca", Object::Real(f64::from(*fill) / 1000.0)),
+                        ("CA", Object::Real(f64::from(*stroke) / 1000.0)),
+                    ]);
+                    states.insert(key, Object::Dict(state));
+                }
+            }
+        }
+    }
     let inner = w.add(Object::Dict(dict(vec![
         ("Font", Object::Dict(fonts.clone())),
         ("XObject", Object::Dict(images.clone())),
+        ("ExtGState", Object::Dict(states)),
     ])));
     for (i, g) in out.images.iter().enumerate() {
         let Graphic::Vector(v) = g else { continue };
@@ -386,10 +476,6 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
             ("Type", name("XObject")),
             ("Subtype", name("Form")),
             ("BBox", numbers(&[0.0, 0.0, v.width, v.height])),
-            (
-                "Matrix",
-                numbers(&[1.0 / v.width, 0.0, 0.0, 1.0 / v.height, 0.0, 0.0]),
-            ),
             ("Resources", inner.clone()),
         ]);
         let o = w.stream(d, drawing(v, out).as_bytes(), true);
@@ -411,13 +497,43 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
                     s.push_str(&paint(*color, "rg"));
                     let _ = writeln!(s, "{x:.3} {:.3} {w:.3} {h:.3} re f", flip(y + h));
                 }
-                Op::Image { x, y, w, h, id, .. } => {
+                Op::Line {
+                    x,
+                    y,
+                    x2,
+                    y2,
+                    width,
+                    color,
+                } => {
+                    s.push_str(&paint(*color, "RG"));
                     let _ = writeln!(
                         s,
-                        "q {w:.3} 0 0 {h:.3} {x:.3} {:.3} cm /I{id} Do Q",
-                        flip(y + h)
+                        "{width:.3} w 0 J {x:.3} {:.3} m {x2:.3} {:.3} l S",
+                        flip(*y),
+                        flip(*y2)
                     );
                 }
+                Op::Image { x, y, w, h, id, .. } => {
+                    let bottom = flip(y + h);
+                    match &out.images[*id] {
+                        Graphic::Vector(v) => {
+                            // Scale the authored Form directly into its destination.
+                            let sx = w / v.width;
+                            let sy = h / v.height;
+                            let _ = writeln!(
+                                s,
+                                "q {sx:.12} 0 0 {sy:.12} {x:.3} {bottom:.3} cm /I{id} Do Q"
+                            );
+                        }
+                        Graphic::Raster(_) => {
+                            let _ = writeln!(
+                                s,
+                                "q {w:.3} 0 0 {h:.3} {x:.3} {bottom:.3} cm /I{id} Do Q"
+                            );
+                        }
+                    }
+                }
+                Op::Signature { .. } => {}
                 Op::Link {
                     x,
                     y,

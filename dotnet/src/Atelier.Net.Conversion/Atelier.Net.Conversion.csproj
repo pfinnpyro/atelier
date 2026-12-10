@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Atelier.Net.Core/Atelier.Net.Core.csproj" />
+    <ProjectReference Include="../Atelier.Net.Rendering/Atelier.Net.Rendering.csproj" />
   </ItemGroup>
 </Project>
