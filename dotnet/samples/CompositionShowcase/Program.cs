@@ -1,6 +1,4 @@
-using Atelier;
 using Atelier.Conversion;
-using Atelier.Export;
 using Atelier.Rendering;
 
 bool singlePage = args.Length > 0 && args[0] == "--single-page";
@@ -15,18 +13,18 @@ string output = Path.GetFullPath(args[0]);
 Directory.CreateDirectory(output);
 var composition = singlePage ? OnePage.Create() : Showcase.Create();
 string name = singlePage ? "weekly-operations-brief" : "composition-showcase";
-var result = PdfConversion.Compose(composition);
-using var document = PdfDocument.Open(result.Bytes);
+var result = composition.ToPdf();
+using var document = result.OpenPdf();
 if (singlePage && document.PageCount != 1)
     throw new InvalidOperationException($"The layout proof produced {document.PageCount} pages.");
-document.Save(Path.Combine(output, name + ".pdf"));
+File.WriteAllBytes(Path.Combine(output, name + ".pdf"), result.Bytes);
+File.WriteAllBytes(Path.Combine(output, name + ".atelier.xml"), AtelierDocumentFormat.ToXml(composition));
 for (int index = 0; index < document.PageCount; index++)
 {
-    var page = document.GetPage(index).Render(new RenderOptions { Dpi = 144, Format = PdfPixelFormat.Rgba8 });
-    File.WriteAllBytes(Path.Combine(output, $"page-{index + 1:D2}.png"),
-        Png.Encode(page.Width, page.Height, page.Stride, page.Pixels));
+    var png = document.GetPage(index).RenderPng(dpi: 144);
+    File.WriteAllBytes(Path.Combine(output, $"page-{index + 1:D2}.png"), png);
 }
-var docx = WordExport.ToDocx(composition);
+var docx = composition.ToDocx();
 File.WriteAllBytes(Path.Combine(output, name + ".docx"), docx.Bytes);
 if (args.Length == 2)
 {

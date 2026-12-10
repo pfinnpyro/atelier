@@ -11,7 +11,7 @@ internal static class OnePage
     private static readonly int[] Actual = [62, 75, 84, 96];
     private static readonly int[] Target = [60, 72, 80, 90];
 
-    public static PdfComposition Create() => new()
+    public static AtelierDocument Create() => new()
     {
         Title = "Weekly operations brief",
         Font = "Arial",

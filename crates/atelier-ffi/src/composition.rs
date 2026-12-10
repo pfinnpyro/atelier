@@ -63,6 +63,24 @@ pub(crate) fn compose(input: &[u8]) -> Outcome<Pdf> {
                 .map(|message| message.to_string()),
         );
     }
+    // Check the final bytes after every post-processing step, without
+    // allowing cross-reference repair to hide a writer failure.
+    let verification_error = |message: String| {
+        (
+            AtelierStatus::Internal,
+            format!("generated PDF validation failed: {message}"),
+        )
+    };
+    let verified = Document::open_unencrypted_only(pdf.bytes.as_slice())
+        .map_err(|error| verification_error(error.to_string()))?;
+    let pages = verified
+        .pages()
+        .map_err(|error| verification_error(error.to_string()))?;
+    if verified.version().is_empty() || pages.len() != pdf.pages {
+        return Err(verification_error(
+            "invalid header or unexpected page count".into(),
+        ));
+    }
     Ok(pdf)
 }
 

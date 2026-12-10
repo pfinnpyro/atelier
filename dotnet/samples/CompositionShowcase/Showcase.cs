@@ -7,7 +7,7 @@ internal static class Showcase
     private const uint Accent = 0x1B796D;
     private static readonly int[] ChartHeights = [27, 43, 37, 61, 51, 82, 69, 94];
 
-    public static PdfComposition Create()
+    public static AtelierDocument Create()
     {
         byte[] illustration = Png.Draw(960, 144, ChartPixel);
         byte[] mark = Png.Draw(120, 120, (x, y) =>
@@ -16,7 +16,7 @@ internal static class Showcase
             return radius is >= 1580 and <= 3150 && (x > y - 36 || x + y < 87) ? 0x1B796DFFu : 0u;
         });
         byte[] signature = Png.Draw(280, 70, SignaturePixel);
-        return new PdfComposition
+        return new AtelierDocument
         {
             Title = "Warehouse release packet",
             Font = "Arial",

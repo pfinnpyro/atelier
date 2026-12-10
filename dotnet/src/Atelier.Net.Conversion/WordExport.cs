@@ -14,18 +14,34 @@ public static class WordExport
     public static WordExportResult ToDocx(PdfComposition composition)
     {
         ArgumentNullException.ThrowIfNull(composition);
-        return new WordPackage(composition).Build();
+        return ToDocx((AtelierDocument)composition);
+    }
+
+    /// <summary>Exports Atelier's document model as an editable Office Open XML file.</summary>
+    public static WordExportResult ToDocx(AtelierDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return new WordPackage(document).Build();
     }
 
     /// <summary>Exports a binary Word 97–2003 document using an installed LibreOffice executable.</summary>
-    public static async Task<WordExportResult> ToDocAsync(PdfComposition composition, string libreOfficePath,
-        CancellationToken cancellationToken = default)
+    public static Task<WordExportResult> ToDocAsync(PdfComposition composition, string libreOfficePath,
+        CancellationToken cancellationToken = default) =>
+        ExportDocAsync(composition, libreOfficePath, cancellationToken);
+
+    /// <summary>Exports Atelier's document model as a binary Word 97–2003 file.</summary>
+    public static Task<WordExportResult> ToDocAsync(AtelierDocument document, string libreOfficePath,
+        CancellationToken cancellationToken = default) =>
+        ExportDocAsync(document, libreOfficePath, cancellationToken);
+
+    private static async Task<WordExportResult> ExportDocAsync(AtelierDocument document, string libreOfficePath,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(libreOfficePath);
         if (!Path.IsPathFullyQualified(libreOfficePath) || !File.Exists(libreOfficePath))
             throw new ArgumentException("Supply the absolute path to the LibreOffice executable.", nameof(libreOfficePath));
         cancellationToken.ThrowIfCancellationRequested();
-        var docx = ToDocx(composition);
+        var docx = ToDocx(document);
         var directory = Directory.CreateTempSubdirectory("atelier-word-");
         try
         {

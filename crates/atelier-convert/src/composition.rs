@@ -40,13 +40,16 @@ struct CompositionSection {
     suppress_watermark: bool,
 }
 
-/// Content at a fixed place on the page, in points from the page's top left.
+/// Content at a fixed place on the page.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PositionedFrame {
     /// 0 = every page, 1 = first page of the section, 2 = later pages.
     #[serde(default)]
     pages: u8,
+    /// 0 = page points, 1 = page fractions, 2 = fractions inside the margins.
+    #[serde(default)]
+    coordinates: u8,
     x: f64,
     y: f64,
     width: f64,
@@ -1001,8 +1004,33 @@ pub fn compose_pdf(composition: Composition) -> Result<ComposedPdf, String> {
             return Err(format!("{origin}: use at most 256 positioned frames"));
         }
         let mut frames = Vec::with_capacity(section.frames.len());
-        for (n, f) in section.frames.into_iter().enumerate() {
+        for (n, mut f) in section.frames.into_iter().enumerate() {
             let place = format!("{origin}, frame {}", n + 1);
+            match f.coordinates {
+                0 => {}
+                1 | 2 => {
+                    if !within(f.x, 0.0, 1.0)
+                        || !within(f.y, 0.0, 1.0)
+                        || !within(f.width, f64::MIN_POSITIVE, 1.0)
+                        || !within(f.height, f64::MIN_POSITIVE, 1.0)
+                        || f.x + f.width > 1.0
+                        || f.y + f.height > 1.0
+                    {
+                        return Err(format!("{place}: invalid fractional frame bounds"));
+                    }
+                    let (left, top, w, h) = if f.coordinates == 1 {
+                        (0.0, 0.0, section.width, section.height)
+                    } else {
+                        (margin[1], margin[0], width, height)
+                    };
+                    f.x = left + f.x * w;
+                    f.y = top + f.y * h;
+                    // Clamp only the rounding noise at the edge after validating the fractions.
+                    f.width = (f.width * w).min(left + w - f.x);
+                    f.height = (f.height * h).min(top + h - f.y);
+                }
+                _ => return Err(format!("{place}: invalid frame coordinate system")),
+            }
             if !within(f.width, 4.0, section.width)
                 || !within(f.height, 0.5, section.height)
                 || !within(f.x, 0.0, section.width - f.width)

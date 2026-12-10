@@ -2,35 +2,8 @@ using System.Text.Json.Serialization;
 
 namespace Atelier.Conversion;
 
-/// <summary>An ordered document specification for <see cref="PdfConversion.Compose"/>.</summary>
-public sealed class PdfComposition
-{
-    /// <summary>Document metadata title.</summary>
-    public string Title { get; init; } = "";
-
-    /// <summary>Default font family. The result reports substitutions.</summary>
-    public string Font { get; init; } = "Times New Roman";
-
-    /// <summary>Default font size in points.</summary>
-    public double FontSize { get; init; } = 10;
-
-    /// <summary>Default page margins in points, used when a section supplies no override.</summary>
-    public PdfThickness Margins { get; init; } = new(72);
-
-    /// <summary>Sections in document order. Each starts on a new page.</summary>
-    public PdfSection[] Sections { get; init; } = [new()];
-
-    /// <summary>Default watermark for every generated page.</summary>
-    public PdfWatermark? Watermark { get; init; }
-
-    /// <summary>
-    /// Fail instead of substituting: every font family must be installed, allow embedding, and cover
-    /// every character. A missing bold or italic face is simulated from the family, as PDFsharp does. Use in production so a missing font cannot change
-    /// line breaks unnoticed. Fonts are read from the system font folders and from the folder named by
-    /// the <c>ATELIER_FONT_DIR</c> environment variable, which is how hosts without Windows fonts supply them.
-    /// </summary>
-    public bool StrictFonts { get; init; }
-}
+/// <summary>The compatibility type for callers of the original composition API.</summary>
+public sealed class PdfComposition : AtelierDocument;
 
 /// <summary>A section with independent page geometry and repeating content.</summary>
 public sealed class PdfSection
@@ -41,17 +14,20 @@ public sealed class PdfSection
     /// <summary>Page height in points.</summary>
     public double Height { get; init; } = 792;
 
-    /// <summary>Page margin override in points. Omit to inherit the document margins.</summary>
+    /// <summary>Sets a page margin override in points. The getter returns 72 points per edge when no override is set.</summary>
+    /// <remarks>Use <see cref="MarginOverride"/> to determine whether this section inherits.</remarks>
+    // Keep the ignored compatibility property distinct from the serialized margin override.
     [JsonIgnore]
+    [JsonPropertyName("legacyMargins")]
     public PdfThickness Margins
     {
         get => MarginOverride ?? new PdfThickness(72);
         init => MarginOverride = value;
     }
 
-    [JsonInclude]
+    /// <summary>The explicitly authored margins. Null inherits the document margins.</summary>
     [JsonPropertyName("margins")]
-    internal PdfThickness? MarginOverride { get; init; }
+    public PdfThickness? MarginOverride { get; init; }
 
     /// <summary>Paragraph repeated above the body of each page.</summary>
     public PdfParagraph? Header { get; init; }
@@ -88,7 +64,7 @@ public sealed class PdfSection
 }
 
 /// <summary>
-/// Blocks, a fill and a border at a fixed place on the page, like a MigraDoc text frame positioned relative to the page.
+/// Blocks, a fill and a border at a fixed place on the page.
 /// Paragraphs inside may hold page fields. Content taller than the frame is an error, not clipped.
 /// </summary>
 public sealed class PdfFrame
@@ -96,16 +72,19 @@ public sealed class PdfFrame
     /// <summary>Which pages of the section show the frame.</summary>
     public PdfFramePages Pages { get; init; }
 
-    /// <summary>Left edge in points from the page's left edge.</summary>
+    /// <summary>The coordinate system used by the four frame dimensions.</summary>
+    public PdfFrameCoordinates Coordinates { get; init; }
+
+    /// <summary>Left edge from the chosen coordinate system's origin.</summary>
     public double X { get; init; }
 
-    /// <summary>Top edge in points from the page's top edge.</summary>
+    /// <summary>Top edge from the chosen coordinate system's origin.</summary>
     public double Y { get; init; }
 
-    /// <summary>Width in points.</summary>
+    /// <summary>Width in the chosen coordinate system.</summary>
     public double Width { get; init; }
 
-    /// <summary>Height in points. Use a thin frame with a fill for a rule.</summary>
+    /// <summary>Height in the chosen coordinate system.</summary>
     public double Height { get; init; }
 
     /// <summary>Content laid out from the frame's top left at its width.</summary>
@@ -116,6 +95,17 @@ public sealed class PdfFrame
 
     /// <summary>Box drawn inside the frame's edges.</summary>
     public PdfCellBorder? Border { get; init; }
+}
+
+/// <summary>Coordinates for a positioned frame, measured from the top left.</summary>
+public enum PdfFrameCoordinates
+{
+    /// <summary>PDF points measured from the page origin.</summary>
+    PagePoints,
+    /// <summary>Fractions of the full page, in the range zero to one.</summary>
+    PageFraction,
+    /// <summary>Fractions of the rectangle inside the section's effective margins.</summary>
+    ContentFraction,
 }
 
 /// <summary>Pages of a section that show a frame.</summary>
@@ -147,6 +137,7 @@ public sealed class PdfHeaderFooter
 /// <param name="Left">Left distance.</param>
 /// <param name="Bottom">Bottom distance.</param>
 /// <param name="Right">Right distance.</param>
+[method: JsonConstructor]
 public readonly record struct PdfThickness(double Top, double Left, double Bottom, double Right)
 {
     /// <summary>Uses the same distance on every edge.</summary>

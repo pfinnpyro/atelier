@@ -13,10 +13,93 @@ packages or use `Atelier.Net` for all of them.
 | `Atelier.Net.Conversion` | `Atelier.Conversion` | Compose PDFs, export editable Word documents, and convert Word-family input |
 | `Atelier.Net.Intake` | `Atelier.Intake` | Inspect and render uploads in a separate Atelier CLI process |
 
-Rendering, editing, export, security, and conversion each depend only on
-Core, which supplies a single shared native engine. Intake uses a separate
-CLI executable and has no dependency on the managed Core or native DLL.
+Core supplies the shared native engine for rendering, editing, export,
+security, and conversion. Conversion also uses Rendering for raster
+content in Word exports. Intake uses a separate CLI executable.
 The Windows x64 build includes the native DLL as a NuGet runtime asset.
+
+### Author an Atelier document
+
+`AtelierDocument` is Atelier's public contract for the content and layout of
+a new printable document. Construct it from the content you want to publish.
+Use sections, paragraphs, tables, images, lists, frames, and canvases to
+describe the presentation. Atelier measures, wraps, places, and paginates
+that content. All dimensions are in PDF points unless a property explicitly
+takes fractions.
+
+```csharp
+using Atelier.Conversion;
+using Atelier.Rendering;
+
+var document = new AtelierDocument
+{
+    Title = "Shipment manifest",
+    Margins = new PdfThickness(36),
+    Sections =
+    [
+        new PdfSection
+        {
+            Header = new PdfParagraph("Shipment manifest"),
+            Footer = new PdfParagraph
+            {
+                Runs = [new PdfTextRun("Page "), PdfTextRun.PageNumber(),
+                    new PdfTextRun(" of "), PdfTextRun.PageCount()],
+            },
+            Blocks =
+            [
+                new PdfTable
+                {
+                    ColumnCount = 2,
+                    ColumnWeights = [3, 1],
+                    ColumnAlignments = [PdfAlignment.Left, PdfAlignment.Right],
+                    HeaderRows = 1,
+                    Rows =
+                    [
+                        new PdfTableRow([
+                            new PdfTableCell { Blocks = [new PdfParagraph("Item")] },
+                            new PdfTableCell { Blocks = [new PdfParagraph("Quantity")] },
+                        ]),
+                        new PdfTableRow([
+                            new PdfTableCell { Blocks = [new PdfParagraph("Part A")] },
+                            new PdfTableCell { Blocks = [new PdfParagraph("12")] },
+                        ]),
+                    ],
+                },
+            ],
+        },
+    ],
+};
+
+var output = document.ToPdf();
+File.WriteAllBytes("manifest.pdf", output.Bytes);
+File.WriteAllBytes("manifest.atelier.xml", AtelierDocumentFormat.ToXml(document));
+
+using var pdf = output.OpenPdf();
+byte[] preview = pdf.GetPage(0).RenderPng(dpi: 96);
+File.WriteAllBytes("manifest-page-1.png", preview);
+```
+
+`ToPdf()` returns the finished PDF bytes and any layout warnings. Atelier
+checks that the final PDF opens without repair and that its page count
+matches the layout. Serve the bytes directly as `application/pdf` and use
+the same bytes for download and preview. `RenderPng` runs Atelier's
+renderer on the host and requires the matching native library. For
+client-side rendering, pass the PDF bytes to the
+[Atelier WebAssembly renderer](../crates/atelier-web/README.md).
+
+`AtelierDocumentFormat` writes and reads versioned JSON and XML source files
+with embedded images. The XML uses the .NET JSON-to-XML mapping, preserving
+the source structure and types. `ToDocx()` writes an editable Office Open XML
+document. Read the warnings on both PDF and Word results, especially when
+font substitution or omitted Word features could affect the result.
+
+`PdfFrame.Coordinates` can express fractions of either the page or the area
+inside the section's margins. For example, a frame with `ContentFraction`,
+`X = 0.5`, and `Width = 0.5` begins halfway across the area and extends to
+its right edge. `PdfSection.MarginOverride` is null when the section inherits
+the document margins.
+
+Existing `PdfComposition` calls use the same model and layout engine.
 
 ### Render
 
@@ -206,8 +289,8 @@ its quiet zone. The single-page showcase includes both a link and a QR code
 for the same example URL.
 
 The [composition showcase](samples/CompositionShowcase/Program.cs) writes the
-sample PDF, one PNG per page at 144 DPI, and an editable DOCX. Pass the optional
-LibreOffice path to also write DOC.
+sample PDF, its Atelier XML source, one PNG per page at 144 DPI, and an
+editable DOCX. Pass the optional LibreOffice path to also write DOC.
 
 ```text
 dotnet run --project dotnet/samples/CompositionShowcase -c Release -- ./showcase-output
@@ -256,19 +339,6 @@ and network isolation. Apply a host memory quota outside Windows.
 Add feature imports for extension methods such as `Render`, `Export`, and
 `WithTextStamp`. Static creation and merge live on `PdfComposer`. Password
 opening lives on `PdfSecurity`, with access facts from `GetSecurity()`.
-
-### pyroERP compatibility harness
-
-The supplied `AtelierSourceDir` reference can still point to
-`dotnet/src/Atelier.Net/Atelier.Net.csproj`. Add `using Atelier.Rendering;`
-for `GetPage(...).Render(...)`. A rendering-only harness can reference
-`dotnet/src/Atelier.Net.Rendering/Atelier.Net.Rendering.csproj` or the
-Rendering package. Build its native DLL first and use a separate build output
-directory if the running API owns the usual one.
-
-The shipment packing list and trace record remain the first cutover candidate
-for `PdfComposer.MergeBytes`. The tests use synthetic fixtures. Actual pyroERP
-packets, production template parity, and CUI deployment approval remain pending.
 
 ### Build
 

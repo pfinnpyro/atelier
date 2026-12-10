@@ -7,7 +7,7 @@ using Atelier.Rendering;
 
 namespace Atelier.Conversion;
 
-internal sealed class WordPackage(PdfComposition composition)
+internal sealed class WordPackage(AtelierDocument composition)
 {
     private static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     private static readonly XNamespace R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -58,7 +58,7 @@ internal sealed class WordPackage(PdfComposition composition)
                 ValidatePage(section, margins, width);
                 foreach (PdfBlock block in section.Blocks)
                     body.Add(Blocks(document, block, width));
-                var sectionProperties = Section(document, section, margins, index);
+                var sectionProperties = Section(document, section, margins, width, index);
                 if (index + 1 == composition.Sections.Length)
                     body.Add(sectionProperties);
                 else
@@ -90,18 +90,32 @@ internal sealed class WordPackage(PdfComposition composition)
             throw new ArgumentException("Invalid Word page size or margins.");
     }
 
-    private XElement Section(Part document, PdfSection section, PdfThickness margins, int index)
+    private XElement Section(Part document, PdfSection section, PdfThickness margins, double width, int index)
     {
         var watermark = section.SuppressWatermark ? null : section.Watermark ?? composition.Watermark;
         var references = new List<XElement>();
-        foreach (var (type, paragraph, mark) in new[] { ("header", section.Header, watermark), ("footer", section.Footer, null) })
+        if (section.Frames.Length != 0)
+            warnings.Add("Positioned frames are omitted from Word export.");
+        foreach (var (type, paragraph, banners, mark) in new[]
         {
+            ("header", section.Header, section.Headers, watermark),
+            ("footer", section.Footer, section.Footers, null),
+        })
+        {
+            if (banners?.FirstPage is not null || banners?.EvenPages is not null)
+                warnings.Add("First-page and even-page header and footer variants are omitted from Word export.");
+            if (paragraph is not null && banners?.Default is not null)
+                throw new ArgumentException($"Supply the default {type} as a paragraph or as blocks.");
+
             // An explicit empty part prevents Word inheriting the preceding section's content.
             var part = new Part($"{type}{index + 1}.xml");
-            var text = paragraph is null ? Element("p") : Paragraph(part, paragraph);
+            PdfBlock[] blocks = paragraph is null ? banners?.Default ?? [] : [paragraph];
+            var content = blocks.SelectMany(block => Blocks(part, block, width)).ToList();
+            if (content.Count == 0 || (mark is not null && content[0].Name != W + "p"))
+                content.Insert(0, Element("p"));
             if (mark is not null)
-                text.Add(Watermark(part, mark, section.Width, section.Height, index));
-            SavePart(part.Name, Root(type == "header" ? "hdr" : "ftr", text), type);
+                content[0].Add(Watermark(part, mark, section.Width, section.Height, index));
+            SavePart(part.Name, Root(type == "header" ? "hdr" : "ftr", content), type);
             SaveRelationships(part);
             references.Add(Element(type + "Reference", Attribute("type", "default"), new XAttribute(R + "id", document.Link(type, part.Name))));
         }
@@ -110,7 +124,8 @@ internal sealed class WordPackage(PdfComposition composition)
                 section.Width > section.Height ? Attribute("orient", "landscape") : null),
             Element("pgMar", Attribute("top", Twips(margins.Top)), Attribute("left", Twips(margins.Left)),
                 Attribute("bottom", Twips(margins.Bottom)), Attribute("right", Twips(margins.Right)),
-                Attribute("header", Twips(margins.Top / 2)), Attribute("footer", Twips(margins.Bottom / 2)), Attribute("gutter", 0)));
+                Attribute("header", Twips(section.HeaderDistance ?? margins.Top / 2)),
+                Attribute("footer", Twips(section.FooterDistance ?? margins.Bottom / 2)), Attribute("gutter", 0)));
     }
 
     private IEnumerable<XElement> Blocks(Part part, PdfBlock block, double width, PdfAlignment? inherited = null, int depth = 0) => block switch
@@ -127,15 +142,23 @@ internal sealed class WordPackage(PdfComposition composition)
     private XElement Paragraph(Part part, PdfParagraph paragraph, PdfAlignment? inherited = null, (int Id, double Left, double First, double Tab)? numbering = null, bool keepNext = false)
     {
         var f = paragraph.Format;
+        var (line, lineRule) = f.LineSpacingRule switch
+        {
+            PdfLineSpacingRule.Multiple => (Units(f.LineSpacing, 240), "auto"),
+            PdfLineSpacingRule.Exactly => (Twips(f.LineSpacing), "exact"),
+            PdfLineSpacingRule.AtLeast => (Twips(f.LineSpacing), "atLeast"),
+            _ => throw new ArgumentException("Unsupported line spacing rule."),
+        };
         var align = f.Alignment ?? inherited;
         double left = numbering?.Left ?? f.LeftIndent;
         double first = numbering?.First ?? f.FirstLineIndent;
         return Element("p",
-            Element("pPr", keepNext ? Element("keepNext") : null,
+            Element("pPr", keepNext || f.KeepWithNext ? Element("keepNext") : null,
+                f.KeepLinesTogether ? Element("keepLines") : null, f.PageBreakBefore ? Element("pageBreakBefore") : null,
                 numbering is { } n ? Element("numPr", Value("ilvl", 0), Value("numId", n.Id)) : null,
                 numbering is { } tab ? Element("tabs", Element("tab", Attribute("val", "num"), Attribute("pos", Twips(tab.Tab)))) : null,
                 Element("spacing", Attribute("before", Twips(f.SpaceBefore)), Attribute("after", Twips(f.SpaceAfter)),
-                    Attribute("line", Units(f.LineSpacing, 240)), Attribute("lineRule", "auto")),
+                    Attribute("line", line), Attribute("lineRule", lineRule)),
                 Element("ind", Attribute("left", Twips(left)), Attribute("right", Twips(f.RightIndent)),
                     Attribute(first < 0 ? "hanging" : "firstLine", Twips(Math.Abs(first)))),
                 align is { } selected ? Value("jc", Align(selected)) : null),
@@ -144,6 +167,15 @@ internal sealed class WordPackage(PdfComposition composition)
 
     private XElement Run(Part part, PdfTextRun run)
     {
+        var field = run.Field switch
+        {
+            PdfField.Page => "PAGE",
+            PdfField.PageCount => "NUMPAGES",
+            _ => null,
+        };
+        if (run.Field == PdfField.PageReference)
+            warnings.Add("Page references to named anchors are omitted from Word export.");
+
         string font = run.Font ?? composition.Font;
         int size = Units(run.FontSize ?? composition.FontSize, 2);
         var text = run.Text.Replace("\r\n", "\n").Replace('\r', '\n');
@@ -156,10 +188,13 @@ internal sealed class WordPackage(PdfComposition composition)
         uint? foreground = run.Color ?? (uri is null ? null : 0x005895u);
         var element = Element("r", Element("rPr", Element("rFonts", Attribute("ascii", font), Attribute("hAnsi", font), Attribute("eastAsia", font), Attribute("cs", font)),
             run.Bold ? Element("b") : null, run.Italic ? Element("i") : null,
+            run.Strikethrough ? Element("strike") : null,
             foreground is { } color ? Value("color", Hex(color)) : null,
             Value("sz", size), Value("szCs", size), run.Underline || uri is not null ? Value("u", "single") : null,
             run.Highlight is { } highlight ? Shading(highlight) : null),
-            TextNodes(text));
+            run.Field is null ? TextNodes(text) : null);
+        if (run.Field is not null)
+            return field is null ? element : Element("fldSimple", Attribute("instr", field), element);
         return uri is null ? element : Element("hyperlink",
             new XAttribute(R + "id", part.Link("hyperlink", uri.AbsoluteUri, external: true)), element);
     }
@@ -370,7 +405,7 @@ internal sealed class WordPackage(PdfComposition composition)
         if (!double.IsFinite(canvas.Width) || !double.IsFinite(canvas.Height) || canvas.Width <= 0
             || canvas.Height <= 0 || canvas.Width > width)
             throw new ArgumentException("Invalid or too-wide Word canvas.");
-        var standalone = PdfConversion.Compose(new PdfComposition
+        var standalone = PdfConversion.Compose(new AtelierDocument
         {
             Title = composition.Title,
             Font = composition.Font,

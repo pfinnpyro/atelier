@@ -266,6 +266,16 @@ namespace Atelier.Interop
         [DllImport(__DllName, EntryPoint = "atelier_render_page", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern AtelierStatus atelier_render_page(AtelierDocument* doc, uint index, double scale, uint background, int format, byte* buf, nuint stride, nuint buf_len);
 
+        /// <summary>
+        ///  Renders a visible page as PNG at `scale` pixels per point, against a straight ARGB background.
+        ///  Free successful output with [`atelier_bytes_free`].
+        ///
+        ///  # Safety
+        ///  `doc` is null or a live handle; `out` is null or writable for one result.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "atelier_render_page_png", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern AtelierStatus atelier_render_page_png(AtelierDocument* doc, uint index, double scale, uint background, AtelierBytes* @out);
+
 
     }
 

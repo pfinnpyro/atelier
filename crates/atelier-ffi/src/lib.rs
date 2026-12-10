@@ -1219,17 +1219,7 @@ pub unsafe extern "C" fn atelier_render_page(
         // else touches during the call.
         let out = unsafe { std::slice::from_raw_parts_mut(buf, buf_len) };
 
-        let channel = |shift: u32| f32::from((background >> shift) as u8) / 255.0;
-        let options = RenderOptions {
-            scale,
-            background: Color {
-                r: channel(16),
-                g: channel(8),
-                b: channel(0),
-                a: channel(24),
-            },
-            ..RenderOptions::default()
-        };
+        let options = bitmap_options(scale, background);
         let rendered = render_page(d, p, &options).map_err(engine_error)?;
         let pm = &rendered.pixmap;
         debug_assert_eq!((pm.width(), pm.height()), (w, h));
@@ -1248,6 +1238,48 @@ pub unsafe extern "C" fn atelier_render_page(
         }
         Ok(())
     })
+}
+
+/// Renders a visible page as PNG at `scale` pixels per point, against a straight ARGB background.
+/// Free successful output with [`atelier_bytes_free`].
+///
+/// # Safety
+/// `doc` is null or a live handle; `out` is null or writable for one result.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atelier_render_page_png(
+    doc: *const AtelierDocument,
+    index: u32,
+    scale: f64,
+    background: u32,
+    out: *mut AtelierBytes,
+) -> AtelierStatus {
+    guard(|| {
+        if out.is_null() {
+            return invalid("output pointer is null");
+        }
+        // SAFETY: forwarded from this function's contract.
+        let doc = unsafe { document(doc) }?;
+        let page = page(doc, index)?;
+        pixel_size(page, scale)?;
+        let rendered =
+            render_page(doc, page, &bitmap_options(scale, background)).map_err(engine_error)?;
+        // SAFETY: checked above, the caller owns the result on success.
+        unsafe { bytes_out(out, rendered.to_png()) }
+    })
+}
+
+fn bitmap_options(scale: f64, background: u32) -> RenderOptions {
+    let channel = |shift: u32| f32::from((background >> shift) as u8) / 255.0;
+    RenderOptions {
+        scale,
+        background: Color {
+            r: channel(16),
+            g: channel(8),
+            b: channel(0),
+            a: channel(24),
+        },
+        ..RenderOptions::default()
+    }
 }
 
 #[cfg(test)]

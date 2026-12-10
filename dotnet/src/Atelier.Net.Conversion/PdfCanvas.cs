@@ -5,7 +5,7 @@ namespace Atelier.Conversion;
 /// <summary>
 /// A vector drawing that takes its own width and height in the flow, like an image, for charts, labels and
 /// form graphics. Operations use points from the canvas's top left with y running down, and draw in order.
-/// Word export does not support canvases.
+/// Word export embeds canvases as raster images.
 /// </summary>
 public sealed class PdfCanvas : PdfBlock
 {
