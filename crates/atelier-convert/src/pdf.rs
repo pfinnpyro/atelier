@@ -178,7 +178,19 @@ fn drawing(v: &Vector, out: &Output) -> String {
     };
     for op in &v.ops {
         match op {
-            VectorOp::Clip([x, y, width, height]) => {
+            VectorOp::Save => s.push_str("q\n"),
+            VectorOp::Transform([a, b, c, d, e, f]) => {
+                let _ = writeln!(s, "{a:.6} {b:.6} {c:.6} {d:.6} {e:.3} {f:.3} cm");
+            }
+            VectorOp::Dash(values) => {
+                let _ = write!(s, "[");
+                for value in values {
+                    let _ = write!(s, "{value:.3} ");
+                }
+                s.push_str("] 0 d\n");
+            }
+            VectorOp::Alpha(_, _) => {}
+            VectorOp::ClipRect([x, y, width, height]) => {
                 let _ = writeln!(
                     s,
                     "q {x:.3} {:.3} {width:.3} {height:.3} re W n",
@@ -186,6 +198,28 @@ fn drawing(v: &Vector, out: &Output) -> String {
                 );
             }
             VectorOp::Restore => s.push_str("Q\n"),
+            VectorOp::Clip { segs, even_odd } => {
+                for segment in segs {
+                    match segment {
+                        Seg::Move(p) => {
+                            pt(&mut s, *p);
+                            s.push_str("m\n");
+                        }
+                        Seg::Line(p) => {
+                            pt(&mut s, *p);
+                            s.push_str("l\n");
+                        }
+                        Seg::Curve(a, b, c) => {
+                            pt(&mut s, *a);
+                            pt(&mut s, *b);
+                            pt(&mut s, *c);
+                            s.push_str("c\n");
+                        }
+                        Seg::Close => s.push_str("h\n"),
+                    }
+                }
+                s.push_str(if *even_odd { "W* n\n" } else { "W n\n" });
+            }
             VectorOp::Path {
                 segs,
                 fill,
@@ -275,7 +309,7 @@ fn drawing(v: &Vector, out: &Output) -> String {
 }
 
 /// Only links that cannot run anything are kept.
-fn safe(url: &str) -> bool {
+pub(crate) fn safe(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
     ["http://", "https://", "mailto:", "ftp://", "tel:"]
         .iter()
@@ -468,6 +502,26 @@ pub fn write(out: &Output, title: &str) -> Vec<u8> {
                     0.0,
                     glyphs,
                 ),
+                Op::Line {
+                    x,
+                    y,
+                    x2,
+                    y2,
+                    width,
+                    color,
+                } => {
+                    s.push_str(&paint(*color, "RG"));
+                    let _ = writeln!(
+                        s,
+                        "{width:.3} w {x:.3} {:.3} m {x2:.3} {:.3} l S",
+                        flip(*y),
+                        flip(*y2)
+                    );
+                }
+                Op::Signature { x, y, w, h, .. } => {
+                    s.push_str("0 0 0 RG 0.6 w ");
+                    let _ = writeln!(s, "{x:.3} {:.3} {w:.3} {h:.3} re S", flip(y + h));
+                }
             }
         }
         let content = w.stream(Dict::new(), s.as_bytes(), true);

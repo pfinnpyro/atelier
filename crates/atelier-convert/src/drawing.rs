@@ -174,7 +174,7 @@ pub fn drawing_pdf(drawing: Drawing) -> Result<Vec<u8>, String> {
                 {
                     return Err("drawing text does not fit its box".into());
                 }
-                ops.push(VectorOp::Clip(bounds));
+                ops.push(VectorOp::ClipRect(bounds));
                 if fill.is_some() || border.is_some() {
                     let segs = vec![
                         Seg::Move((x, y)),
@@ -241,7 +241,7 @@ pub fn drawing_pdf(drawing: Drawing) -> Result<Vec<u8>, String> {
                     segs.push(Seg::Close);
                 }
                 if let Some(clip) = clip {
-                    ops.push(VectorOp::Clip(area(clip, size)?));
+                    ops.push(VectorOp::ClipRect(area(clip, size)?));
                 }
                 ops.push(VectorOp::Path {
                     segs,
@@ -275,6 +275,7 @@ pub fn drawing_pdf(drawing: Drawing) -> Result<Vec<u8>, String> {
     let id = images.len();
     images.push(Graphic::Vector(Vector { width, height, ops }));
     let page = Page {
+        section: 0,
         width,
         height,
         ops: vec![Op::Image {

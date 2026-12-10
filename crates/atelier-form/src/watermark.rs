@@ -11,6 +11,10 @@ pub struct WatermarkPlacement {
     /// Clockwise degrees in the displayed page.
     pub rotation: f64,
     pub foreground: bool,
+    pub repeat_horizontal: usize,
+    pub repeat_vertical: usize,
+    pub horizontal_step: f64,
+    pub vertical_step: f64,
 }
 
 fn structure(message: &str) -> Error {
@@ -126,15 +130,40 @@ pub fn place_watermark(
             state.clone(),
         )?;
         dict.insert("Resources", Object::Dict(resources));
-        let [a, b, c, d, e, f] = transform(page, width, height, placement)?;
         let crop = page.crop_box;
-        let draw = format!(
-            "/Artifact BMC\nq {:.8} {:.8} {:.8} {:.8} re W n /{state_name} gs {a:.10} {b:.10} {c:.10} {d:.10} {e:.8} {f:.8} cm /{form_name} Do Q\nEMC\n",
-            crop.x0,
-            crop.y0,
-            crop.width(),
-            crop.height(),
-        );
+        let (visible_width, visible_height) = if page.rotate % 180 == 90 {
+            (crop.height(), crop.width())
+        } else {
+            (crop.width(), crop.height())
+        };
+        let [x, y, w, h] = placement.bounds;
+        let horizontal = placement.repeat_horizontal.clamp(1, 32);
+        let vertical = placement.repeat_vertical.clamp(1, 32);
+        let step_x = placement.horizontal_step.max(0.0) / visible_width;
+        let step_y = placement.vertical_step.max(0.0) / visible_height;
+        let mut draw = String::from("/Artifact BMC\n");
+        for row in 0..vertical {
+            for column in 0..horizontal {
+                let repeated = WatermarkPlacement {
+                    bounds: [
+                        x + column as f64 * (w + step_x),
+                        y + row as f64 * (h + step_y),
+                        w,
+                        h,
+                    ],
+                    ..*placement
+                };
+                let [a, b, c, d, e, f] = transform(page, width, height, &repeated)?;
+                draw.push_str(&format!(
+                    "q {:.8} {:.8} {:.8} {:.8} re W n /{state_name} gs {a:.10} {b:.10} {c:.10} {d:.10} {e:.8} {f:.8} cm /{form_name} Do Q\n",
+                    crop.x0,
+                    crop.y0,
+                    crop.width(),
+                    crop.height(),
+                ));
+            }
+        }
+        draw.push_str("EMC\n");
 
         let existing = dict.get(b"Contents").cloned().unwrap_or_default();
         let middle = match update.resolve(&existing)? {
@@ -187,17 +216,20 @@ fn transform(
     let (sin, cos) = (-placement.rotation.rem_euclid(360.0))
         .to_radians()
         .sin_cos();
-    let rotated_width = cos.abs() * width + sin.abs() * height;
-    let rotated_height = sin.abs() * width + cos.abs() * height;
-    let scale = (w * visible_width / rotated_width).min(h * visible_height / rotated_height);
-    let [a, b] = std::array::from_fn(|i| scale * (cos * u[i] + sin * v[i]));
-    let [c, d] = std::array::from_fn(|i| scale * (-sin * u[i] + cos * v[i]));
+    // The requested bounds describe the visible watermark rectangle, not a
+    // max-size box that the generated tile must fit inside. Scale the tile's
+    // two axes independently so adding metadata or repeats cannot shrink the
+    // background and border unexpectedly.
+    let scale_x = w * visible_width / width;
+    let scale_y = h * visible_height / height;
+    let [a, b] = std::array::from_fn(|i| scale_x * (cos * u[i] + sin * v[i]));
+    let [c, d] = std::array::from_fn(|i| scale_y * (-sin * u[i] + cos * v[i]));
     let x = (x + w / 2.0 - 0.5) * visible_width;
     let y = (0.5 - y - h / 2.0) * visible_height;
     let e = crop.x0 + crop.width() / 2.0 + x * u[0] + y * v[0] - (a * width + c * height) / 2.0;
     let f = crop.y0 + crop.height() / 2.0 + x * u[1] + y * v[1] - (b * width + d * height) / 2.0;
     let matrix = [a, b, c, d, e, f];
-    if scale <= 0.0 || !matrix.iter().all(|n| n.is_finite()) {
+    if scale_x <= 0.0 || scale_y <= 0.0 || !matrix.iter().all(|n| n.is_finite()) {
         return Err(structure("watermark does not fit the visible page"));
     }
     Ok(matrix)

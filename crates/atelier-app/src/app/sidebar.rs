@@ -170,7 +170,7 @@ impl Viewer {
         if self.open.is_none() {
             return;
         }
-        let mut expanded = self.settings.sidebar;
+        let mut expanded = self.page_sidebar;
         egui::Panel::left("sidebar")
             .default_size(240.0)
             .size_range(super::controls::sidebar_width(ui, 125.0))
@@ -370,6 +370,9 @@ impl Viewer {
                     }
                 }
             });
+        if expanded != self.page_sidebar {
+            self.page_sidebar = expanded;
+        }
     }
 
     fn page_list(&mut self, ui: &mut egui::Ui) {

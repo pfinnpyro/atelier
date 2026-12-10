@@ -42,6 +42,38 @@ fn sample() -> Vec<u8> {
     out
 }
 
+fn blank_page() -> Vec<u8> {
+    let content = b"";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Resources << >> /Contents 4 0 R >>"
+            .to_string(),
+        format!("<< /Length {} >>\nstream\n\nendstream", content.len()),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f\r\n", objects.len() + 1).as_bytes(),
+    );
+    for off in offsets {
+        out.extend_from_slice(format!("{off:010} 00000 n\r\n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
 fn last_error() -> String {
     // SAFETY: a null buffer only asks for the length.
     let len = unsafe { atelier_last_error(std::ptr::null_mut(), 0) };
@@ -443,6 +475,26 @@ fn watermark_obeys_declared_certification_restrictions() {
     let error = composition::watermark(&restricted, request).err().unwrap();
     assert_eq!(error.0, AtelierStatus::Unsupported);
     assert!(error.1.contains("DocMDP"));
+}
+
+#[test]
+fn watermark_background_respects_form_opacity_on_a_blank_page() {
+    let base = Document::open(blank_page()).unwrap();
+    let request = br#"{"watermark":{"text":"X","font":"Arial","color":0,"bounds":{"x":0.2,"y":0.2,"width":0.6,"height":0.6},"opacity":0.25,"rotation":0,"foreground":true,"fontSize":12,"background":true,"backgroundColor":16711680},"pageIndices":[0]}"#;
+    let output = composition::watermark(&base, request).unwrap();
+    let page = &output.pages().unwrap()[0];
+    let rendered = atelier_render::render_page(
+        &output,
+        page,
+        &atelier_render::RenderOptions {
+            scale: 1.0,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .pixmap;
+    let pixel = rendered.pixel(25, 50 - 1 - 25);
+    assert!(pixel[0] > 240 && (150..=220).contains(&pixel[1]) && (150..=220).contains(&pixel[2]), "{pixel:?}");
 }
 
 #[test]

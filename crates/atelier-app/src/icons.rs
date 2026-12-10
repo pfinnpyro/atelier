@@ -8,6 +8,7 @@ pub enum Icon {
     Redo,
     Undo,
     Forms,
+    Watermark,
     Redact,
     Protect,
     Print,
@@ -34,6 +35,11 @@ pub enum Icon {
     Warning,
     Up,
     Down,
+    StapleTopLeft,
+    StapleBottomLeft,
+    StapleTopRight,
+    StapleBottomRight,
+    StapleDualLeft,
 }
 
 impl Icon {
@@ -43,6 +49,7 @@ impl Icon {
             Self::Protect => egui::include_image!("../assets/icons/protect.svg"),
             Self::Redact => egui::include_image!("../assets/icons/redact.svg"),
             Self::Forms => egui::include_image!("../assets/icons/forms.svg"),
+            Self::Watermark => egui::include_image!("../assets/icons/watermark.svg"),
             Self::Undo => egui::include_image!("../assets/icons/undo.svg"),
             Self::Redo => egui::include_image!("../assets/icons/redo.svg"),
             Self::Bookmark => egui::include_image!("../assets/icons/bookmark.svg"),
@@ -70,6 +77,11 @@ impl Icon {
             Self::Warning => egui::include_image!("../assets/icons/warning.svg"),
             Self::Up => egui::include_image!("../assets/icons/up.svg"),
             Self::Down => egui::include_image!("../assets/icons/down.svg"),
+            Self::StapleTopLeft => egui::include_image!("../assets/icons/staple-top-left.svg"),
+            Self::StapleBottomLeft => egui::include_image!("../assets/icons/staple-bottom-left.svg"),
+            Self::StapleTopRight => egui::include_image!("../assets/icons/staple-top-right.svg"),
+            Self::StapleBottomRight => egui::include_image!("../assets/icons/staple-bottom-right.svg"),
+            Self::StapleDualLeft => egui::include_image!("../assets/icons/staple-dual-left.svg"),
         };
         let label = match self {
             Self::Settings => "Settings",
@@ -77,6 +89,7 @@ impl Icon {
             Self::Redo => "Redo",
             Self::Undo => "Undo",
             Self::Forms => "Forms",
+            Self::Watermark => "Watermark",
             Self::Redact => "Redact",
             Self::Protect => "Protect",
             Self::Print => "Print",
@@ -103,6 +116,11 @@ impl Icon {
             Self::Warning => "Problem",
             Self::Up => "Previous",
             Self::Down => "Next",
+            Self::StapleTopLeft => "Staple top-left",
+            Self::StapleBottomLeft => "Staple bottom-left",
+            Self::StapleTopRight => "Staple top-right",
+            Self::StapleBottomRight => "Staple bottom-right",
+            Self::StapleDualLeft => "Two staples on the left",
         };
         egui::Image::new(source)
             .alt_text(label)

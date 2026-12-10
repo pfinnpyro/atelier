@@ -124,15 +124,77 @@ pub(crate) fn watermark(doc: &Document, input: &[u8]) -> Outcome<Arc<Document>> 
 }
 
 fn apply(update: &mut Update<'_>, mark: &Watermark, pages: &[usize]) -> Outcome<Vec<String>> {
-    let pdf = watermark_tile(mark).map_err(|error| (AtelierStatus::ConversionFailed, error))?;
-    let document = Document::open(pdf.bytes).map_err(engine_error)?;
-    let b = &mark.bounds;
-    let placement = WatermarkPlacement {
-        bounds: [b.x, b.y, b.width, b.height],
-        opacity: mark.opacity,
-        rotation: mark.rotation,
-        foreground: mark.foreground,
+    let page_count = update.document().pages().map_err(engine_error)?.len();
+    let dynamic = mark.include_page_number || mark.include_page_count || mark.include_timestamp;
+    let targets: Vec<(Watermark, Vec<usize>)> = if dynamic {
+        pages
+            .iter()
+            .map(|&page| {
+                let mut per_page = mark.clone();
+                if let Some(text) = &mark.text {
+                    let mut suffix = Vec::new();
+                    if mark.include_page_number {
+                        suffix.push(format!("Page {}", page + 1));
+                    }
+                    if mark.include_page_count {
+                        suffix.push(format!("of {page_count}"));
+                    }
+                    if mark.include_timestamp {
+                        let seconds = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |value| value.as_secs());
+                        suffix.push(format!("Generated {seconds}"));
+                    }
+                    per_page.text = Some(if suffix.is_empty() {
+                        text.clone()
+                    } else {
+                        format!("{text}\n{}", suffix.join(" "))
+                    });
+                }
+                (per_page, vec![page])
+            })
+            .collect()
+    } else {
+        vec![(mark.clone(), pages.to_vec())]
     };
-    place_watermark(update, &document, pages, &placement).map_err(engine_error)?;
-    Ok(pdf.warnings)
+    let mut warnings = Vec::new();
+    for (mark, pages) in targets {
+        let mut mark = mark;
+        let repeat_horizontal = mark.repeat_horizontal;
+        let repeat_vertical = mark.repeat_vertical;
+        let horizontal_step = mark.horizontal_step;
+        let vertical_step = mark.vertical_step;
+        if let Some(&page_index) = pages.first()
+            && let Some(page) = update.document().pages().map_err(engine_error)?.get(page_index)
+        {
+            let (page_width, page_height) = if page.rotate % 180 == 90 {
+                (page.crop_box.height(), page.crop_box.width())
+            } else {
+                (page.crop_box.width(), page.crop_box.height())
+            };
+            mark.tile_width = Some(mark.bounds.width * page_width);
+            mark.tile_height = Some(mark.bounds.height * page_height);
+        }
+        mark.repeat_horizontal = 1;
+        mark.repeat_vertical = 1;
+        mark.horizontal_step = 0.0;
+        mark.vertical_step = 0.0;
+        let pdf = watermark_tile(&mark)
+            .map_err(|error| (AtelierStatus::ConversionFailed, error))?;
+        let document = Document::open(pdf.bytes).map_err(engine_error)?;
+        let b = &mark.bounds;
+        let placement = WatermarkPlacement {
+            bounds: [b.x, b.y, b.width, b.height],
+            opacity: mark.opacity,
+            rotation: mark.rotation,
+            foreground: mark.foreground,
+            repeat_horizontal,
+            repeat_vertical,
+            horizontal_step,
+            vertical_step,
+        };
+        place_watermark(update, &document, &pages, &placement).map_err(engine_error)?;
+        warnings.extend(pdf.warnings);
+    }
+    Ok(warnings)
 }

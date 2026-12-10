@@ -41,6 +41,7 @@ mod organize;
 mod page_content;
 mod pages;
 mod print;
+mod proof;
 mod profiles;
 mod protect;
 #[cfg(test)]
@@ -69,6 +70,7 @@ mod windows;
 #[cfg(windows)]
 mod windows_identity;
 mod workspace;
+mod watermark;
 
 use form::FormView;
 use inspect::Inspector;
@@ -247,6 +249,8 @@ pub struct Viewer {
     offset: Vec2,
     /// The page view's size as of the last frame.
     view_size: Vec2,
+    /// Screen-space origin used by the page renderer for the current frame.
+    page_origin: Pos2,
     /// A scroll offset to apply on the next frame.
     scroll_to: Option<Vec2>,
     page_input: String,
@@ -297,11 +301,13 @@ pub struct Viewer {
     profiles: profiles::Profiles,
     updater: updates::Updater,
     sidebar: Sidebar,
+    page_sidebar: bool,
     views_expanded: bool,
     zoom_expanded: bool,
     zoom_pressed_at: Option<f64>,
     canvas_tools: Option<CanvasTools>,
     content_editor: page_content::ContentEditor,
+    watermark_editor: watermark::WatermarkEditor,
     /// The open files in tab order; the one in front is `None`, its state
     /// being the viewer's own. Empty when no file is open.
     tabs: Vec<Option<tabs::Parked>>,
@@ -377,6 +383,9 @@ impl Viewer {
             "dark" => egui::ThemePreference::Dark,
             _ => egui::ThemePreference::System,
         });
+        if v.settings.theme == "black" {
+            crate::app::controls::high_contrast_black(&v.ctx);
+        }
         crate::update::clean_up();
         v.recovery_queue = recovery::discover();
         #[cfg(target_os = "macos")]
@@ -445,6 +454,7 @@ impl Viewer {
     fn blank_for(ctx: egui::Context, settings: Settings, viewport: egui::ViewportId) -> Self {
         let wake = ctx.clone();
         let budgets = crate::memory::Budgets::of(settings.memory);
+        let page_sidebar = settings.sidebar;
         atelier_render::set_image_cache_budget(budgets.images);
         Self {
             recovery_queue: Vec::new(),
@@ -479,6 +489,7 @@ impl Viewer {
             benchmark_ocr_models: None,
             offset: Vec2::ZERO,
             view_size: Vec2::new(800.0, 600.0),
+            page_origin: Pos2::ZERO,
             scroll_to: None,
             page_input: String::new(),
             search_input: String::new(),
@@ -512,11 +523,13 @@ impl Viewer {
             profiles: profiles::Profiles::default(),
             updater: updates::Updater::default(),
             sidebar: Sidebar::default(),
+            page_sidebar,
             views_expanded: false,
             zoom_expanded: false,
             zoom_pressed_at: None,
             canvas_tools: None,
             content_editor: Default::default(),
+            watermark_editor: Default::default(),
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
             reopening: HashMap::new(),
@@ -1684,7 +1697,7 @@ impl Viewer {
         if self.settings.find_floating {
             self.find_bar = true;
         } else {
-            self.settings.sidebar = true;
+            self.page_sidebar = true;
             self.sidebar.find();
         }
         self.focus_search = true;
@@ -1695,6 +1708,10 @@ impl Viewer {
         if let Err(e) = self.settings.save() {
             self.error = Some(format!("Could not save the settings: {e}"));
         }
+    }
+
+    fn toggle_page_sidebar(&mut self) {
+        self.page_sidebar = !self.page_sidebar;
     }
 
     fn copy_selection(&self) {
@@ -1818,8 +1835,21 @@ impl Viewer {
         {
             self.toggle_canvas_tools(CanvasTools::Edit);
         }
+        self.command_button(ui, "Watermark", Icon::Watermark, display, C::Watermark);
         self.command_button(ui, "Redact", Icon::Redact, display, C::RedactCopy);
         self.command_button(ui, "Forms", Icon::Forms, display, C::DetectFields);
+        if controls::toolbar_button(
+            ui,
+            "Pages & outline",
+            Icon::Sidebar,
+            display,
+            self.open.is_some(),
+            self.page_sidebar,
+        )
+        .clicked()
+        {
+            self.toggle_page_sidebar();
+        }
         if controls::toolbar_button(
             ui,
             "Review",
@@ -2339,6 +2369,7 @@ impl Viewer {
         area.show_viewport(ui, |ui, viewport| {
             self.offset = viewport.min.to_vec2();
             let (rect, response) = ui.allocate_exact_size(content, Sense::click_and_drag());
+            self.page_origin = rect.min;
             self.draw_pages(ui, rect.min, viewport);
             if self.redaction.is_some() {
                 self.pointer(ui, &response, rect.min);
@@ -2434,7 +2465,7 @@ impl Viewer {
             0.0,
             ui.visuals().panel_fill,
         );
-        let print_page = self.print_preview_page();
+        let mut print_pages = self.print_preview_pages();
         let Some(o) = &mut self.open else { return };
         o.tiles.next_frame();
         let zoom = o.layout.zoom();
@@ -2678,14 +2709,14 @@ impl Viewer {
             }
         }
         // Page pictures for the sidebar and the print preview.
-        let preview = print_page.filter(|p| !o.thumbs.contains_key(p) || o.thumb_stale.contains(p));
-        if self.settings.sidebar || preview.is_some() {
-            let sidebar = if self.settings.sidebar {
+        print_pages.retain(|p| !o.thumbs.contains_key(p) || o.thumb_stale.contains(p));
+        if self.page_sidebar || !print_pages.is_empty() {
+            let sidebar = if self.page_sidebar {
                 &self.sidebar.wanted[..]
             } else {
                 &[]
             };
-            for &page in preview.iter().chain(sidebar) {
+            for &page in print_pages.iter().chain(sidebar) {
                 if let Some(g) = o.layout.geom(page) {
                     jobs.push(Job::Thumb {
                         doc: o.doc.clone(),
@@ -2949,6 +2980,7 @@ impl Viewer {
             self.find_bar_ui(&ctx, pages.response.rect);
             if self.open.is_some() && !self.organize.grid && self.redaction.is_none() {
                 self.canvas_overlays(&ctx, pages.response.rect);
+                self.watermark_overlay(ui, self.page_origin);
             }
         }
         self.toasts(&ctx);
@@ -2966,6 +2998,7 @@ impl Viewer {
         self.pad_window(&ctx);
         self.annotation_box_window(&ctx);
         self.content_edit_window(&ctx);
+        self.watermark_window(&ctx);
         self.geometry_text_window(&ctx);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);

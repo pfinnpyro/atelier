@@ -29,12 +29,19 @@ impl Viewer {
                     "Expand views sidebar"
                 };
                 if ui
-                    .add_enabled(have_document, Icon::SidebarRight.button())
+                    .add_enabled(
+                        have_document,
+                        Icon::SidebarRight.button().selected(wide),
+                    )
                     .on_hover_text(label)
                     .clicked()
                 {
                     self.views_expanded = !wide;
-                    if !self.views_expanded {
+                    if self.views_expanded {
+                        if !self.annotate.comments_open {
+                            self.inspector.open = true;
+                        }
+                    } else {
                         self.inspector.open = false;
                         if self.annotate.comments_open {
                             self.annotate.toggle_comments();

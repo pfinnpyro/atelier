@@ -118,6 +118,7 @@ impl Settings {
                     s.theme = match value.trim() {
                         "light" => "light",
                         "dark" => "dark",
+                        "black" => "black",
                         _ => "system",
                     }
                     .into()

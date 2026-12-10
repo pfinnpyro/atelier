@@ -263,15 +263,33 @@ impl Viewer {
     fn appearance_settings(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.settings;
         ui.heading("Theme");
-        egui::widgets::global_theme_preference_buttons(ui);
-        s.theme = ui
-            .ctx()
-            .options(|o| match o.theme_preference {
-                egui::ThemePreference::Light => "light",
-                egui::ThemePreference::Dark => "dark",
-                egui::ThemePreference::System => "system",
-            })
-            .into();
+        ui.horizontal(|ui| {
+            for (theme, label, preference) in [
+                ("system", "System", egui::ThemePreference::System),
+                ("light", "Light", egui::ThemePreference::Light),
+                ("dark", "Dark", egui::ThemePreference::Dark),
+            ] {
+                if ui.selectable_label(s.theme == theme, label).clicked() {
+                    s.theme = theme.into();
+                    ui.ctx().set_theme(preference);
+                    ui.ctx().style_mut_of(egui::Theme::Dark, |style| {
+                        style.visuals = egui::Visuals::dark();
+                    });
+                    ui.ctx().style_mut_of(egui::Theme::Light, |style| {
+                        style.visuals = egui::Visuals::light();
+                    });
+                    crate::app::controls::style(ui.ctx());
+                }
+            }
+            if ui
+                .selectable_label(s.theme == "black", "High-contrast black")
+                .clicked()
+            {
+                s.theme = "black".into();
+                ui.ctx().set_theme(egui::ThemePreference::Dark);
+                crate::app::controls::high_contrast_black(ui.ctx());
+            }
+        });
         section(ui, "Keyboard shortcuts");
         ui.checkbox(&mut s.shortcut_glyphs, "Show shortcuts as key symbols")
             .on_hover_text("In menus and tips: symbols such as ⇧ and ⌘ rather than key names");

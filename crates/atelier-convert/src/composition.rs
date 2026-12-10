@@ -292,26 +292,115 @@ struct Signature {
     height: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Watermark {
+    #[serde(default)]
     pub text: Option<String>,
+    #[serde(default)]
     pub image: Option<String>,
+    #[serde(default = "default_watermark_font")]
     pub font: String,
+    #[serde(default = "default_watermark_color")]
     pub color: u32,
     pub bounds: WatermarkBounds,
+    #[serde(default = "default_watermark_opacity")]
     pub opacity: f64,
+    #[serde(default)]
     pub rotation: f64,
+    #[serde(default = "default_true")]
     pub foreground: bool,
+    #[serde(default = "default_watermark_size")]
+    pub font_size: f64,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+    #[serde(default)]
+    pub border_top: bool,
+    #[serde(default)]
+    pub border_bottom: bool,
+    #[serde(default)]
+    pub border_left: bool,
+    #[serde(default)]
+    pub border_right: bool,
+    #[serde(default = "default_watermark_border_color")]
+    pub border_color: u32,
+    #[serde(default)]
+    pub stroke: bool,
+    #[serde(default = "default_watermark_border_color")]
+    pub stroke_color: u32,
+    #[serde(default = "default_watermark_border_width")]
+    pub stroke_width: f64,
+    #[serde(default)]
+    pub background: bool,
+    #[serde(default = "default_watermark_background_color")]
+    pub background_color: u32,
+    #[serde(default = "default_one")]
+    pub repeat_horizontal: usize,
+    #[serde(default = "default_one")]
+    pub repeat_vertical: usize,
+    #[serde(default)]
+    pub horizontal_step: f64,
+    #[serde(default)]
+    pub vertical_step: f64,
+    #[serde(default)]
+    pub tile_width: Option<f64>,
+    #[serde(default)]
+    pub tile_height: Option<f64>,
+    #[serde(default)]
+    pub include_page_number: bool,
+    #[serde(default)]
+    pub include_page_count: bool,
+    #[serde(default)]
+    pub include_timestamp: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatermarkBounds {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+fn default_watermark_font() -> String {
+    "Arial".into()
+}
+
+fn default_watermark_color() -> u32 {
+    0x404040
+}
+
+fn default_watermark_border_color() -> u32 {
+    0x404040
+}
+
+fn default_watermark_opacity() -> f64 {
+    0.25
+}
+
+fn default_watermark_size() -> f64 {
+    32.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_one() -> usize {
+    1
+}
+
+fn default_watermark_border_width() -> f64 {
+    1.0
+}
+
+fn default_watermark_background_color() -> u32 {
+    0xffffff
 }
 
 pub struct FieldPlacement {
@@ -1124,6 +1213,18 @@ impl Watermark {
         let b = &self.bounds;
         if !within(self.opacity, 0.0, 1.0)
             || !self.rotation.is_finite()
+            || !self.font_size.is_finite()
+            || self.font_size < 6.0
+            || self.font_size > 256.0
+            || self.repeat_horizontal == 0
+            || self.repeat_vertical == 0
+            || !self.stroke_width.is_finite()
+            || self.stroke_width < 0.0
+            || self.stroke_width > 72.0
+            || !self.horizontal_step.is_finite()
+            || self.horizontal_step < 0.0
+            || !self.vertical_step.is_finite()
+            || self.vertical_step < 0.0
             || !within(b.x, 0.0, 1.0)
             || !within(b.y, 0.0, 1.0)
             || !within(b.width, f64::MIN_POSITIVE, 1.0)
@@ -1137,6 +1238,55 @@ impl Watermark {
     }
 }
 
+/// Returns the minimum page-space tile size needed to contain watermark text,
+/// metadata, repeats, and their spacing without clipping.
+pub fn watermark_content_size(watermark: &Watermark) -> Result<(f64, f64), String> {
+    watermark.validate()?;
+    let (Some(text), None) = (&watermark.text, &watermark.image) else {
+        return Err("watermark content sizing requires text".into());
+    };
+    if text.trim().is_empty()
+        || text.chars().count() > 256
+        || text.chars().any(|c| c.is_control() && c != '\n')
+        || watermark.font.trim().is_empty()
+    {
+        return Err("invalid watermark text".into());
+    }
+    let size = watermark.font_size.clamp(6.0, 256.0);
+    let style = Rc::new(Char {
+        font: watermark.font.clone(),
+        size,
+        bold: watermark.bold,
+        italic: watermark.italic,
+        underline: watermark.underline,
+        ..Default::default()
+    });
+    let metadata_style = Char {
+        size: size * 0.65,
+        ..(*style).clone()
+    };
+    let mut fonts = Fonts::default();
+    let mut line_width: f64 = 0.0;
+    let mut line_count = 0usize;
+    for (line, value) in text.lines().enumerate() {
+        let line_style = if line == 0 { &*style } else { &metadata_style };
+        line_width = line_width.max(measure(&mut fonts, line_style, value)?);
+        line_count += 1;
+    }
+    let horizontal = watermark.repeat_horizontal.clamp(1, 32);
+    let vertical = watermark.repeat_vertical.clamp(1, 32);
+    let x_step = watermark.horizontal_step.max(0.0);
+    let y_step = watermark.vertical_step.max(0.0);
+    Ok((
+        line_width * horizontal as f64
+            + x_step * horizontal.saturating_sub(1) as f64
+            + 8.0,
+        size * 1.35 * line_count.max(1) as f64 * vertical as f64
+            + y_step * vertical.saturating_sub(1) as f64
+            + 4.0,
+    ))
+}
+
 /// Makes the watermark on a tightly sized page so its resources can be reused as a form.
 pub fn watermark_tile(watermark: &Watermark) -> Result<Pdf, String> {
     watermark.validate()?;
@@ -1144,23 +1294,119 @@ pub fn watermark_tile(watermark: &Watermark) -> Result<Pdf, String> {
         (Some(text), None)
             if !text.trim().is_empty()
                 && text.chars().count() <= 256
-                && !text.chars().any(char::is_control)
+                    && !text.chars().any(|c| c.is_control() && c != '\n')
                 && !watermark.font.trim().is_empty() =>
         {
+                let size = watermark.font_size.clamp(6.0, 256.0);
             let style = Rc::new(Char {
                 font: watermark.font.clone(),
-                size: 32.0,
+                    size,
+                    bold: watermark.bold,
+                    italic: watermark.italic,
+                    underline: watermark.underline,
                 color: Some(color(watermark.color)?),
+                back: watermark
+                    .background
+                    .then(|| color(watermark.background_color))
+                    .transpose()?,
                 ..Default::default()
             });
-            let width = measure(&mut Fonts::default(), &style, text)? + 8.0;
+                    let metadata_style = Rc::new(Char {
+                        size: size * 0.65,
+                        ..(*style).clone()
+                    });
+                let horizontal = watermark.repeat_horizontal.clamp(1, 32);
+                let vertical = watermark.repeat_vertical.clamp(1, 32);
+                let x_step = watermark.horizontal_step.max(0.0);
+                let y_step = watermark.vertical_step.max(0.0);
+                let mut runs = Vec::new();
+                for row in 0..vertical {
+                    if row > 0 {
+                        runs.push(Inline::Break(Break::Line));
+                    }
+                    for column in 0..horizontal {
+                        if column > 0 {
+                            runs.push(Inline::Text(
+                                "\u{00a0}".repeat((x_step / size * 2.0).ceil() as usize),
+                                style.clone(),
+                            ));
+                        }
+                        for (line, value) in text.lines().enumerate() {
+                            if line > 0 {
+                                runs.push(Inline::Break(Break::Line));
+                            }
+                            runs.push(Inline::Text(
+                                value.to_string(),
+                                if line == 0 {
+                                    style.clone()
+                                } else {
+                                    metadata_style.clone()
+                                },
+                            ));
+                        }
+                    }
+                }
+                let border = Border {
+                    style: BorderStyle::Solid,
+                    width: watermark.stroke_width,
+                    color: color(watermark.border_color)?,
+                    space: 2.0,
+                };
+                let stroke = Border {
+                    color: color(watermark.stroke_color)?,
+                    ..border
+                };
+                let borders = [
+                    if watermark.stroke {
+                        Some(stroke)
+                    } else {
+                        watermark.border_top.then_some(border)
+                    },
+                    if watermark.stroke {
+                        Some(stroke)
+                    } else {
+                        watermark.border_left.then_some(border)
+                    },
+                    if watermark.stroke {
+                        Some(stroke)
+                    } else {
+                        watermark.border_bottom.then_some(border)
+                    },
+                    if watermark.stroke {
+                        Some(stroke)
+                    } else {
+                        watermark.border_right.then_some(border)
+                    },
+                ];
+            let (content_width, content_height) = watermark_content_size(watermark)?;
+            let tile_width = watermark.tile_width.unwrap_or(
+                content_width,
+            );
+            let tile_height = watermark
+                .tile_height
+                .unwrap_or(content_height.max(size + 4.0));
             (
-                width.max(10.0),
-                56.0,
+                tile_width.max(10.0),
+                tile_height.max(size + 4.0),
                 Para {
-                    left: 4.0,
-                    before: 4.0,
-                    runs: vec![Inline::Text(text.clone(), style.clone())],
+                    // If the requested page rectangle cannot contain every
+                    // repeat, keep the first instances anchored to the
+                    // visible edge instead of centering all content outside
+                    // the form's clipped bounds.
+                    align: if tile_width < content_width {
+                        Align::Left
+                    } else {
+                        Align::Center
+                    },
+                    left: 0.0,
+                    before: ((tile_height - content_height) / 2.0).max(0.0),
+                    leading: Leading::Exact(size * 1.35 + y_step),
+                    runs,
+                    borders,
+                    shade: watermark
+                        .background
+                        .then(|| color(watermark.background_color))
+                        .transpose()?,
                     mark: style,
                     ..Default::default()
                 },
@@ -1197,7 +1443,10 @@ pub fn watermark_tile(watermark: &Watermark) -> Result<Pdf, String> {
         strict_layout: true,
         sections: vec![Section {
             width,
-            height: height.max(56.0),
+            // Give the layout engine room for paragraph metrics and borders;
+            // the generated form is cropped to the tight watermark height
+            // immediately below.
+            height: (height + 128.0).max(56.0),
             margin: [0.0; 4],
             blocks: vec![Block::Para(paragraph)],
             ..Default::default()
@@ -1250,5 +1499,49 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn watermark_tile_accepts_styled_repeated_text_and_borders() {
+        let tile = watermark_tile(&Watermark {
+            text: Some("CONFIDENTIAL".into()),
+            image: None,
+            font: "Arial".into(),
+            color: 0x224466,
+            bounds: WatermarkBounds {
+                x: 0.1,
+                y: 0.1,
+                width: 0.8,
+                height: 0.2,
+            },
+            opacity: 0.35,
+            rotation: -30.0,
+            foreground: true,
+            font_size: 28.0,
+            bold: true,
+            italic: true,
+            underline: true,
+            border_top: true,
+            border_bottom: true,
+            border_left: false,
+            border_right: false,
+            border_color: 0x112233,
+            stroke: false,
+            stroke_color: 0x445566,
+            stroke_width: 1.0,
+            background: false,
+            background_color: 0xffffff,
+            repeat_horizontal: 2,
+            repeat_vertical: 3,
+            horizontal_step: 12.0,
+            vertical_step: 8.0,
+            tile_width: None,
+            tile_height: None,
+            include_page_number: false,
+            include_page_count: false,
+            include_timestamp: false,
+        })
+        .unwrap();
+        assert!(!tile.bytes.is_empty());
     }
 }

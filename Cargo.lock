@@ -393,6 +393,7 @@ name = "atelier-app"
 version = "1.3.0-beta.2"
 dependencies = [
  "arboard",
+ "atelier-color",
  "atelier-convert",
  "atelier-crypto",
  "atelier-filters",
@@ -525,6 +526,7 @@ dependencies = [
 name = "atelier-print"
 version = "1.3.0-beta.2"
 dependencies = [
+ "roxmltree 0.21.2",
  "windows-sys 0.61.2",
 ]
 

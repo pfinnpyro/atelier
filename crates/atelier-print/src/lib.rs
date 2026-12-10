@@ -1,13 +1,18 @@
 //! Printing. The choices (copies, orientation, colour, sizing, two-sided,
-//! which pages) and where a page lands on the paper are worked out here
-//! the same way everywhere; the job itself goes to the Windows print
-//! spooler as pictures of the pages this program draws, or elsewhere to
-//! `lp` as the PDF itself.
+//! which pages, pages to a side, printers' marks) and where a page lands
+//! on the paper are worked out here the same way everywhere; the job
+//! itself goes to the Windows print spooler as pictures of the pages this
+//! program draws, or elsewhere to `lp` as the PDF itself.
 
 use std::sync::atomic::AtomicBool;
 
+mod impose;
 #[cfg(not(windows))]
 mod lp;
+
+pub use impose::{
+    Advanced, Boxes, MARK_LENGTH, Mark, Marks, Order, PER_SHEET, Side, Slot, grid, on_paper, plan,
+};
 #[cfg(windows)]
 mod windows;
 
@@ -37,6 +42,8 @@ pub enum Sizing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Duplex {
     Off,
+    /// Choose duplexing automatically from the job layout.
+    Auto,
     /// Flipped on the long edge, like a book.
     LongEdge,
     /// Flipped on the short edge, like a notepad.
@@ -55,8 +62,14 @@ pub struct Options {
     pub color: bool,
     pub sizing: Sizing,
     pub duplex: Duplex,
+    /// Selected printer input tray, using the backend's reported name.
+    pub tray: Option<String>,
+    /// IPP finishing enums requested from a CUPS queue, when selected.
+    pub finishing: Vec<i32>,
     /// Pages to print, from 0, in order.
     pub pages: Vec<usize>,
+    /// Pages to a side, marks, order and quality.
+    pub advanced: Advanced,
 }
 
 /// A printer the system knows.
@@ -197,6 +210,29 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
+impl Picture {
+    /// The picture turned a quarter anticlockwise: its top to the left.
+    pub fn turned(&self) -> Picture {
+        let (w, h) = (self.width, self.height);
+        let mut rgba = vec![0u8; w * h * 4];
+        // The new picture is h wide and w tall; its (x, y) is the old
+        // (w - 1 - y, x).
+        for y in 0..w {
+            let sx = w - 1 - y;
+            for x in 0..h {
+                let s = (x * w + sx) * 4;
+                let d = (y * h + x) * 4;
+                rgba[d..d + 4].copy_from_slice(&self.rgba[s..s + 4]);
+            }
+        }
+        Picture {
+            width: h,
+            height: w,
+            rgba,
+        }
+    }
+}
+
 /// What is being printed.
 pub trait Source {
     /// A page's size in points, as shown (after /Rotate).
@@ -205,6 +241,12 @@ pub trait Source {
     fn draw(&self, page: usize, scale: f64) -> Option<Picture>;
     /// The document as a PDF file, with any changes.
     fn pdf(&self) -> &[u8];
+    /// A page's trim and bleed boxes, where it has them, for printers'
+    /// marks.
+    fn boxes(&self, page: usize) -> Option<Boxes> {
+        let _ = page;
+        None
+    }
 }
 
 /// The printers there are, the default first.
@@ -225,8 +267,53 @@ pub fn paper(printer: &str) -> Option<Paper> {
     return lp::paper(printer);
 }
 
-/// Opens the printer's own settings dialog, where it has one.
-pub fn printer_properties(printer: &str) -> Result<(), String> {
+/// What a printer can do, where its driver says: None when it does not.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Capabilities {
+    /// The queue advertises a job-release option. The driver controls activation.
+    pub secure_release: bool,
+    pub color: Option<bool>,
+    pub duplex: Option<bool>,
+    pub stapling: Option<bool>,
+    pub staple_positions: Vec<String>,
+    pub staple_finishings: Vec<(i32, String)>,
+    pub punch_finishings: Vec<(i32, String)>,
+    pub fold_finishings: Vec<(i32, String)>,
+    pub binding_finishings: Vec<(i32, String)>,
+    pub other_finishings: Vec<(i32, String)>,
+    pub punching: Option<bool>,
+    pub trays: Vec<String>,
+}
+
+/// What the person chose in the printer's own settings dialog that the
+/// Print dialog also shows, so the two agree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DriverChoices {
+    pub color: Option<bool>,
+    pub duplex: Option<Duplex>,
+}
+
+/// Whether a printer prints in colour and on both sides.
+pub fn capabilities(printer: &str) -> Capabilities {
+    #[cfg(windows)]
+    return windows::capabilities(printer);
+    #[cfg(not(windows))]
+    return lp::capabilities(printer);
+}
+
+/// Check the selected destination without submitting a job. The success
+/// message describes which part of the route could actually be checked.
+pub fn queue_status(printer: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    return windows::queue::status(printer);
+    #[cfg(not(windows))]
+    return lp::queue_status(printer);
+}
+
+/// Opens the printer's own settings dialog, where it has one. What is
+/// chosen there is kept for this printer's jobs from then on; None if the
+/// dialog was cancelled.
+pub fn printer_properties(printer: &str) -> Result<Option<DriverChoices>, String> {
     #[cfg(windows)]
     return windows::properties(printer);
     #[cfg(not(windows))]
@@ -251,22 +338,9 @@ pub fn print(
     #[cfg(windows)]
     return windows::print(options, title, source, progress, cancel);
     #[cfg(not(windows))]
-    return lp::print(options, title, source, progress, cancel);
-}
-
-/// The order pages go out in, copies included.
-pub fn sheets(options: &Options) -> Vec<usize> {
-    let copies = options.copies.max(1) as usize;
-    if options.collate {
-        (0..copies)
-            .flat_map(|_| options.pages.iter().copied())
-            .collect()
-    } else {
-        options
-            .pages
-            .iter()
-            .flat_map(|&p| std::iter::repeat_n(p, copies))
-            .collect()
+    {
+        lp::queue_status(&options.printer).map_err(|e| format!("{}: {e}", options.printer))?;
+        lp::print(options, title, source, progress, cancel)
     }
 }
 
@@ -320,19 +394,16 @@ mod tests {
     }
 
     #[test]
-    fn orders_copies() {
-        let mut o = Options {
-            printer: String::new(),
-            copies: 2,
-            collate: true,
-            orientation: Orientation::Auto,
-            color: true,
-            sizing: Sizing::Fit,
-            duplex: Duplex::Off,
-            pages: vec![0, 1],
+    fn turns_pictures() {
+        // 2 wide, 1 tall: red then blue. Turned anticlockwise the right
+        // end (blue) is on top.
+        let p = Picture {
+            width: 2,
+            height: 1,
+            rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
         };
-        assert_eq!(sheets(&o), vec![0, 1, 0, 1]);
-        o.collate = false;
-        assert_eq!(sheets(&o), vec![0, 0, 1, 1]);
+        let t = p.turned();
+        assert_eq!((t.width, t.height), (1, 2));
+        assert_eq!(t.rgba, vec![0, 0, 255, 255, 255, 0, 0, 255]);
     }
 }

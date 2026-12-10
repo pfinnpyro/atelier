@@ -85,6 +85,7 @@ impl Viewer {
             Command::EditPdfCanvas => {
                 open && !self.project_canvas_active() && self.redaction.is_none()
             }
+            Command::Watermark => open && self.redaction.is_none(),
             Command::EditPdfLayout => self.can_edit_project(),
             Command::LayoutGuides => self.open.as_ref().is_some_and(|o| o.guides.is_some()),
             Command::RedactCopy => self.redaction.is_none() && open,
@@ -184,6 +185,7 @@ impl Viewer {
                     self.start_content_editor();
                 }
             }
+            Command::Watermark => self.start_watermark_editor(),
             Command::LayoutGuides => {
                 if let Some(open) = &mut self.open {
                     open.show_guides = !open.show_guides;
